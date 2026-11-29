@@ -2,6 +2,26 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.23
+
+### Advanced Mission Terminal Layout (new)
+- **The mission terminal's window laid out anew**, on by default: Options > Clarity > Misc.
+  - **Mission cards** in place of the icon grid: the mission type's icon, the title, each reward with its icon and name, and the cash and XP. Click a card to select the mission. **Shift-click** it for the mission's info, or shift-click a reward for the item's.
+  - **A planet map** on the right with the offered missions as numbered badges, 1 to 5 in the list's order. The selected one has a gold outline, and clicking a badge selects that mission.
+    - Selecting a mission centres the map on it. New missions are fitted so you see them all.
+    - **− / +** step through the map's levels and the **mouse wheel** zooms. Drag to move the map. The level you pick is kept.
+  - **The window keeps the size you give it** the next time you open it.
+- **Chosen reward** (Project Rubi-Ka's `.mishroll`): a row under the mission list shows the item you've chosen, its QL and the cost a roll.
+  - **Choose…** opens the Mission Reward window: type the item's id and, if you like, the QL, then **Choose reward**. The server's answer shows right there, and the window remembers where you put it.
+  - **Clear** goes back to random rewards.
+
+### Action Bars
+- **Show XP Bar** and **Show Alien XP Bar** are now separate options, so you can show either one, both or neither in the frame.
+
+### Fixes
+- **Hiding the interface** (Ctrl+Shift+U) no longer crashes the game without ao-vk.
+- **Closing the game with Alt+F4** no longer ends with the game saying it crashed.
+
 ## 0.1.22
 
 ### Buff Frame

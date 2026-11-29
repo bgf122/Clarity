@@ -8,6 +8,8 @@
 #include "features/bars/bars.h"
 #include "features/effects/effects.h"
 #include "features/minimap/minimap.h"
+#include "features/missionmap/missionmap.h"
+#include "features/mishroll/mishroll.h"
 #include "features/actionbars/actionbars.h"
 #include "features/buffs/buffs.h"
 #include "features/pfmap/pfmap.h"
@@ -68,6 +70,8 @@ DWORD WINAPI InitThread(void*)
         prk::timers::Install();  // (likewise)
         prk::actionbars::Install(); // (likewise: a click on the frame's page control isn't a click on the world)
         prk::buffs::Install();      // (likewise)
+        prk::missionmap::Install(); // (likewise)
+        prk::mishroll::Install();   // (likewise: its test key)
         prk::nameplates::Install();
         prk::hideui::Install();
         prk::effects::Install();

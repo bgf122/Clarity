@@ -74,6 +74,40 @@
 // 0x40000 ctrl, 0x80000 alt.
 #define SIG_KEYBIND_MANAGER "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 51 A1 ?? ?? ?? ?? 85 C0 75 23 6A 28 E8"
 
+// GUI.dll: a chat group's send, void __thiscall(ChatGroup* ecx, int window, const std::string* text, int mode,
+// const TextMacro_t* macro), ret 0x10 - what the chat window and /whisper, /shout, /me (0x1009CAF6) call.
+// mode 0 say, 1 whisper, 2 shout, 3 /me. The group: +0x28 its name, +0x48 / +0x4C its id (0x40000002, 0 =
+// vicinity), +0x54 available (else it prints "Chat group %s is currently not available." to `window`).
+// TextMacro_t (0x40): two dwords, two std::strings (+0x08, +0x24). Client VA 0x10085538.
+#define SIG_CHAT_SEND "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 81 EC 04 01 00 00 53 56 8B F1 33"
+
+// GUI.dll: in the /whisper /shout /me handler (0x1009CAF6): call <chat group controller getter> / mov ecx,eax /
+// call <its group lookup> / push ebx / push 1 / lea ecx,[ebp-0xBC]. The getter (the E8 at +0; 0x10083E10)
+// returns the controller singleton: +0x1C a std::map<std::string, ChatGroup*> (head node +0x20; VS2010 nodes:
+// left, parent, right, key +0x0C, group +0x28, isnil +0x2D). Client VA 0x1009CC2F.
+#define SIG_CHAT_GROUPS "GUI.dll", "E8 ?? ?? ?? ?? 8B C8 E8 ?? ?? ?? ?? 53 6A 01 8D 8D 44"
+
+// GUI.dll: a chat window's line printer, void __thiscall(ChatWindowNode*, const std::string* html, int colour),
+// ret 8: system / info lines ("<div><font color=..>text</font></div>" into the window). Client VA 0x1009B37F.
+#define SIG_CHAT_PRINT "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 EC 70 53 56 57 8B F1 68"
+
+// GUI.dll: a chat window's group-message printer, void __thiscall(ChatWindowNode*, ChatGroup* group, int,
+// const std::string* sender, const std::string* text, int mode, int colour, int flags), ret 0x1C.
+// Client VA 0x1009B4CF.
+#define SIG_CHAT_GROUP_PRINT "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 81 EC 04 03"
+
+// GUI.dll: DockableView_c's constructor, __thiscall(View* self, const Rect*, const String* identity, const String* title,
+// unsigned resizeMask, unsigned flags), ret 0x14: a View with the identity at +0x130, the title (its tab's) at +0x168,
+// the dock area's name at +0x184. The game's windows are these (MissionSelectionView_c: "missionselection_window",
+// "Missions", 5, 0). No pure virtuals: a plain one is a whole view. Client VA 0x10038B47.
+#define SIG_DOCKABLE_VIEW_CTOR "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 51 56 57 FF 75 18 8B F1 FF 75 14 89 75 F0 FF 75 10 FF 75 08"
+
+// GUI.dll: DockableView_c's dock, __thiscall(DockableView_c*, const Message* config, const std::string* dockName, bool
+// place), ret 0xC: the dock area named (config's "DockableViewDockName" over dockName; empty: the first free
+// "DockArea<n>") is found or made - a window, saved per character in Prefs/<account>/Char<id>/DockAreas/<name>.xml
+// with its frame and pin (fade) state - and the view put in it. Client VA 0x10038C98.
+#define SIG_DOCKABLE_VIEW_DOCK "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 EC 44 53 56 57 6A"
+
 // GUI.dll: ShortcutBarView_c's row setter, void __thiscall(ShortcutBarView_c*, int row), ret 4: scrolls its
 // MultiListView_c (+0x1D8) to the row and sets the row spinner (+0x1D4, row at +0x130). Client VA 0x100D85FB.
 #define SIG_SHORTCUT_ROW "GUI.dll", "55 8B EC 83 EC 0C 53 56 57 8B F9 83 BF 2C 01 00 00 00 8B 8F D8 01 00 00 8B 99 A0 02 00 00"

@@ -350,8 +350,20 @@ bool Dragging(void* wc)
     return DragObjectFn(wc) != nullptr;
 }
 
+void* WindowRoot(void* window);
+
+// A window the game hasn't started taking apart: its private data and root view still there. While the game
+// shuts down (Alt+F4) it deletes its interface with its timers still running; Window::IsVisible on such a
+// window (+0x70 -> +0x80 null) crashed it on the way out.
+bool Alive(void* window)
+{
+    return window && WindowRoot(window) != nullptr;
+}
+
 Rect WindowFrame(void* window)
 {
+    if (!Alive(window))
+        return Rect{};
     Rect r{};
     WindowGetFrame(window, &r, false);
     return r;
@@ -359,22 +371,27 @@ Rect WindowFrame(void* window)
 
 void WindowMoveTo(void* window, float x, float y)
 {
-    WindowMove(window, x, y);
+    if (Alive(window))
+        WindowMove(window, x, y);
 }
 
 bool WindowVisible(void* window)
 {
-    return WindowIsVisible(window);
+    return Alive(window) && WindowIsVisible(window);
 }
 
 void WindowFront(void* window)
 {
-    WindowMoveToFront(window);
+    if (Alive(window))
+        WindowMoveToFront(window);
 }
 
 void WindowSetShown(void* window, bool show)
 {
-    WindowShow(window, show);
+    // Only on a change: View::Show counts (_IncHideCount -1 / +1, shown at 0), so showing a shown window took it to
+    // -1 - drawn, but hidden to the mouse - and hiding a hidden one would need two shows to undo.
+    if (Alive(window) && WindowIsVisible(window) != show)
+        WindowShow(window, show);
 }
 
 void* WindowRoot(void* window)
@@ -640,13 +657,43 @@ void MoveTo(Surface& s, float x, float y)
 
 void Show(Surface& s, bool show)
 {
-    if (s.window && WindowIsVisible(s.window) != show)
+    if (s.window && Alive(s.window) && WindowIsVisible(s.window) != show)
         WindowShow(s.window, show);
+}
+
+bool AttachPainted(Surface& s, void* view, int w, int h, float k)
+{
+    if (!view)
+        return false;
+    w = std::clamp(w, 1, s.texW);
+    h = std::clamp(h, 1, s.texH);
+    if (!s.surface || s.view != view) {
+        s.view = view;
+        if (!MakeSprite(s)) {
+            Log("[%s] the %s texture couldn't be made", g_who, s.what);
+            s.view = s.surface = s.sprite = nullptr;
+            return false;
+        }
+        ViewAddSurface(view, s.surface, true);
+        s.w = s.h = 0;
+    }
+    if (w != s.w || h != s.h || std::fabs(s.gw - w * k) > 0.01f) {
+        s.w = w;
+        s.h = h;
+        s.gw = w * k;
+        s.gh = h * k;
+        const Rect src{0.0f, 0.0f, w - 1.0f, h - 1.0f};
+        const Rect dst{0.0f, 0.0f, s.gw - 1.0f, s.gh - 1.0f};
+        SurfaceSrc(s.surface, &src);
+        SurfaceDst(s.surface, &dst);
+        s.drawn.clear();
+    }
+    return true;
 }
 
 void Upload(Surface& s, const gfx::Canvas& c, const RECT* part)
 {
-    if (!s.window)
+    if (!s.sprite)
         return;
     uint8_t* data = SpriteData(s.sprite);
     const int stride = SpriteStride(s.sprite);

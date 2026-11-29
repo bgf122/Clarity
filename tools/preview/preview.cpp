@@ -8,6 +8,9 @@
 #include "../../src/core/canvas.h"
 #include "../../src/features/actionbars/ab_paint.h"
 #include "../../src/features/buffs/buff_paint.h"
+#include "../../src/features/missionmap/mm_list.h"
+#include "../../src/features/missionmap/mm_marker.h"
+#include "../../src/features/mishroll/mr_paint.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -261,6 +264,53 @@ void Scene(const std::wstring& path, float cellScale, bool hideEmpty)
         wprintf(L"%ls\n", path.c_str());
 }
 
+// The dock with each combination of [ActionBars] ShowXP / ShowAlienXP, top to bottom: both, the XP bar
+// only, the alien XP bar only, neither.
+void XpCombos(const std::wstring& path)
+{
+    const ab::Metrics m = ab::MetricsFor(36.0f, 32.0f);
+    ab::EnsureFonts(m.scale);
+    const bool combos[4][2] = {{true, true}, {true, false}, {false, true}, {false, false}};
+    ab::Dock docks[4];
+    ab::DockLayout layouts[4];
+    const int pad = 40;
+    int w = 0, h = pad;
+    for (int i = 0; i < 4; ++i) {
+        docks[i] = SampleDock(false);
+        docks[i].xp.shown = combos[i][0];
+        docks[i].alien.shown = combos[i][1];
+        layouts[i] = ab::LayoutDock(m, docks[i].rows, docks[i].xp.shown, docks[i].alien.shown);
+        w = std::max(w, layouts[i].w);
+        h += layouts[i].h + pad;
+    }
+    Canvas c;
+    c.Reset(w + 2 * pad, h);
+    Backdrop(c);
+    int dy = pad;
+    for (int i = 0; i < 4; ++i) {
+        const ab::Dock& d = docks[i];
+        const ab::DockLayout& l = layouts[i];
+        Canvas dock;
+        dock.Reset(l.w, l.h);
+        ab::PaintDock(dock, m, l, d);
+        c.Paste(dock, pad, dy);
+        for (int r = 0; r < d.rows; ++r) {
+            Icons(c, m, pad + l.cellX[r], dy + l.rowY[r], d.row[r], r * 3);
+            Canvas keys;
+            int rw, rh;
+            ab::RowSize(m, d.row[r], &rw, &rh);
+            keys.Reset(rw, rh);
+            ab::PaintKeys(keys, m, 0, 0, d.row[r], d.hideEmpty);
+            c.Paste(keys, pad + l.cellX[r], dy + l.rowY[r]);
+        }
+        dy += l.h + pad;
+    }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
 // The buff frame: 9 buffs and 3 debuffs over the game world, its area 8 icons wide and 3 rows high
 // (unlocked: its panel and grip show), each sorted as in game: no end first, then the longest time left,
 // the next to end last. blink: the expiring ones (under 10 s) at that point of the blink's fade (1 = full).
@@ -307,6 +357,150 @@ void BuffScene(const std::wstring& path, bool unlocked, bool rightToLeft = false
         wprintf(L"%ls\n", path.c_str());
 }
 
+// The mission map's markers 1-5 (the third selected) on the backdrop, as the game draws them (1:1), and the same
+// three times larger below to look at their edges.
+void MarkerScene(const std::wstring& path)
+{
+    namespace mk = prk::missionmap::marker;
+    constexpr int n = 5, step = 52, pad = 20, zoom = 3;
+    const int w = pad * 2 + step * n, h1 = pad * 2 + mk::kCanvas;
+    Canvas c;
+    c.Reset(std::max(w, pad * 2 + mk::kCanvas * zoom * 2), h1 + mk::kCanvas * zoom + pad);
+    Backdrop(c);
+    for (int i = 0; i < n; ++i) {
+        const std::vector<uint32_t> px = mk::Paint(i + 1, i == 2, mk::kCanvas, mk::kCanvas);
+        for (int y = 0; y < mk::kCanvas; ++y)
+            for (int x = 0; x < mk::kCanvas; ++x) {
+                const uint32_t v = px[static_cast<size_t>(y) * mk::kCanvas + x];
+                const float a = (v >> 24) / 255.0f;
+                c.Blend(pad + i * step + x, pad + y, v & 0xFFFFFF, a);
+                if (i >= 1 && i <= 2) // the 2nd and the selected 3rd, zoomed
+                    for (int zy = 0; zy < zoom; ++zy)
+                        for (int zx = 0; zx < zoom; ++zx)
+                            c.Blend(pad + (i - 1) * mk::kCanvas * zoom + x * zoom + zx, h1 + y * zoom + zy, v & 0xFFFFFF, a);
+            }
+    }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
+// The mission list as in the mission terminal's window: the five missions of a real session (their titles cut by
+// the game, their rewards - a line each - cash and XP), the second selected, stand-in icons where the game's would
+// be (the mission type's on the left, each reward's in its line).
+void MissionListScene(const std::wstring& path, int width)
+{
+    namespace ml = prk::missionmap::list;
+    const ml::Metrics m = ml::MetricsFor(1.0f);
+    ml::EnsureFonts(1.0f);
+    std::vector<ml::Row> rows = {
+        {L"Hello... I know I am abusing...", {L"Nano Crystal (Porcupine Barrier)", L"Nano Crystal (Skill Wrangler (Inferior))"}, 16672, 5250, false},
+        {L"There is no reason for you t...", {L"Bio.Metamor Cluster - Bright (Chest)"}, 20853, 4414, true},
+        {L"Hi, I represent a very influ...", {L"Inferior Kevlar Body Armor", L"Inferior Heated Plasteel Armor Helmet"}, 23850, 4250, false},
+        {L"When all the lies of the pro...", {L"Head Implant: Disease AC, Shiny"}, 15268, 3545, false},
+        {L"I have a business proposal f...", {L"Flawed Westinghouse IM-50 Plasma Burner"}, 16093, 5766, false},
+    };
+    const int h = ml::Height(m, rows);
+    Canvas list;
+    list.Reset(width, h);
+    ml::Paint(list, m, rows);
+    const int pad = 20;
+    Canvas c;
+    c.Reset(width + 2 * pad, h + 2 * pad);
+    // The mission window's dark blue under it.
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x101C28, 1.0f);
+    c.Paste(list, pad, pad);
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+        const RECT r = ml::IconRect(m, rows, i); // the mission type's icon
+        FakeIcon(c, pad + r.left, pad + r.top, m.icon, kIconRgb[(i * 3) % 10]);
+        for (int j = 0; j < static_cast<int>(rows[static_cast<size_t>(i)].rewards.size()); ++j) { // each reward's
+            const RECT q = ml::RewardIconRect(m, rows, i, j);
+            FakeIcon(c, pad + q.left, pad + q.top, m.rewardIcon, kIconRgb[(i * 3 + j + 5) % 10]);
+        }
+    }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
+// A stand-in for one of the game's own views (a button, a text field): a grey box.
+void FakeView(Canvas& c, int x, int y, int w, int h, uint32_t fill)
+{
+    for (int yy = y; yy < y + h; ++yy)
+        for (int xx = x; xx < x + w; ++xx)
+            c.Blend(xx, yy, (yy == y || yy == y + h - 1 || xx == x || xx == x + w - 1) ? 0x6A7480 : fill, 1.0f);
+}
+
+// The chosen reward: the mission window's row in its three states (stand-ins for the game's icon and buttons), and
+// the Mission Reward window's painted parts with stand-ins for the game's text fields and button, as laid out.
+void RewardScene(const std::wstring& path)
+{
+    namespace mp = prk::mishroll::paint;
+    mp::EnsureFonts();
+    const int rowW = 300, pad = 16, lineW = 380, lineH = 22;
+    std::vector<mp::RowState> states(3);
+    states[0].kind = mp::RowState::kChecking;
+    states[1].kind = mp::RowState::kNone;
+    states[2].kind = mp::RowState::kChosen;
+    states[2].name = L"8 - 15 NCU Memory";
+    states[2].ql = 50;
+    states[2].lo = 40;
+    states[2].hi = 50;
+    states[2].cost = 56000;
+    const int popupH = 3 * (lineH + 4) + 12;
+    Canvas c;
+    c.Reset(pad * 3 + rowW + lineW + 12, pad * 2 + std::max(3 * (mp::kRowH + 8), popupH));
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x101C28, 1.0f);
+    for (int i = 0; i < 3; ++i) {
+        Canvas row;
+        row.Reset(rowW, mp::kRowH);
+        mp::PaintRow(row, states[static_cast<size_t>(i)]);
+        const int x = pad, y = pad + i * (mp::kRowH + 8);
+        c.Paste(row, x, y);
+        if (i == 2) {
+            const RECT r = mp::RowIconRect(rowW, mp::kRowH);
+            FakeIcon(c, x + r.left, y + r.top, mp::kRowIcon, kIconRgb[3]);
+        }
+        for (int b = 0; b < 2; ++b) {
+            const RECT r = mp::RowButtonRect(b, rowW, mp::kRowH);
+            FakeView(c, x + r.left, y + r.top, r.right - r.left, r.bottom - r.top, 0x3A4450);
+        }
+    }
+    // The window on its background: "Item ID:" [field] "QL:" [field] [Choose reward], the item the id is, the
+    // server's answer.
+    const int px = pad * 2 + rowW;
+    Canvas bg;
+    bg.Reset(lineW + 12, popupH);
+    mp::PaintBackground(bg);
+    c.Paste(bg, px - 6, pad - 6);
+    int y = pad;
+    auto line = [&](int x, int w, const wchar_t* text, uint32_t rgb) {
+        Canvas l;
+        l.Reset(w, lineH);
+        mp::PaintLine(l, text, rgb);
+        c.Paste(l, x, y);
+    };
+    line(px, 60, L"Item ID:", mp::kTextRgb);
+    FakeView(c, px + 60, y + 1, 80, 20, 0x1A1F26);
+    line(px + 150, 34, L"QL:", mp::kTextRgb);
+    FakeView(c, px + 184, y + 1, 40, 20, 0x1A1F26);
+    FakeView(c, px + 234, y + 1, 110, 20, 0x3A4450);
+    y += lineH + 4;
+    line(px, lineW, L"8 - 15 NCU Memory  (QL 40)", mp::kTextRgb);
+    y += lineH + 4;
+    line(px, lineW, L"8 - 15 NCU Memory can be chosen at QL 40-50.", mp::kBadRgb);
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -320,9 +514,14 @@ int wmain(int argc, wchar_t** argv)
     CreateDirectoryW(dir.c_str(), nullptr);
     if (argc >= 3)
         LoadIcons(argv[2]);
+    MarkerScene(dir + L"\\missionmap_markers.png");
+    MissionListScene(dir + L"\\missionmap_list.png", 200);
+    MissionListScene(dir + L"\\missionmap_list_wide.png", 260);
+    RewardScene(dir + L"\\mission_reward.png");
     Scene(dir + L"\\actionbars.png", 1.0f, false);
     Scene(dir + L"\\actionbars_hide_empty.png", 1.0f, true);
     Scene(dir + L"\\actionbars_large.png", 1.5f, false);
+    XpCombos(dir + L"\\actionbars_xp_combos.png");
     BuffScene(dir + L"\\buffs.png", false);
     BuffScene(dir + L"\\buffs_unlocked.png", true);
     BuffScene(dir + L"\\buffs_right_to_left.png", false, true);

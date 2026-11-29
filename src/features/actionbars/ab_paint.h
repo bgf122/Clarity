@@ -29,8 +29,8 @@ struct Metrics {
     int rowGap;     // between the dock's rows of cells
     int pageGap;    // the last cell -> the page control
     int pageW;      // the page control's width
-    int xpTopH;     // the XP bar, flush against the frame's top (the frame's top step overlaps it)
-    int xpH;        // the alien XP bar under it
+    int xpTopH;     // the top bar (XP, or alien XP alone), flush against the frame's top (the frame's top step overlaps it)
+    int xpH;        // the alien XP bar under the XP bar
     int xpBetween;  // the XP bar -> the alien XP bar
     int xpGap;      // the last XP bar -> the cells
 };
@@ -79,7 +79,7 @@ struct DockLayout {
     int cellX[4] = {};       // each bar's first cell: left
     int rowY[4] = {};        // and top
     RECT page[4] = {};       // each row's page control: the upper half (up arrow) steps to the next row, the lower to the previous
-    RECT xp = {}, alien = {}; // the XP bars (empty when not shown); the XP bar is flush against the frame's top
+    RECT xp = {}, alien = {}; // the XP bars (empty when not shown); the first one shown is flush against the frame's top
 };
 
 DockLayout LayoutDock(const Metrics& m, int rows, bool xpShown, bool alienShown);

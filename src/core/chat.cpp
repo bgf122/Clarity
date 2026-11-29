@@ -1,0 +1,194 @@
+#include "chat.h"
+
+#include "hooks.h"
+#include "log.h"
+#include "signatures.h"
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+namespace prk::chat {
+
+namespace {
+
+// A VS2010 std::string (the game's CRT): the characters inline below 16, else on the heap.
+struct GameString {
+    union {
+        char buf[16];
+        const char* ptr;
+    };
+    uint32_t size;
+    uint32_t cap;
+    uint32_t alloc; // the allocator's room
+};
+static_assert(sizeof(GameString) == 0x1C, "VS2010 std::string");
+
+// TextMacro_t (the chat send's last argument; item links typed into a line): two dwords, two strings. Plain
+// text: all empty.
+struct TextMacro {
+    uint32_t a = 0, b = 0;
+    GameString s1, s2;
+};
+static_assert(sizeof(TextMacro) == 0x40, "TextMacro_t");
+
+void SetEmpty(GameString& s)
+{
+    std::memset(&s, 0, sizeof s);
+    s.cap = 15;
+}
+
+// Points `s` at `text` for the game to read (it copies what it keeps; nothing frees this).
+void SetView(GameString& s, const char* text, size_t len)
+{
+    std::memset(&s, 0, sizeof s);
+    if (len < 16) {
+        std::memcpy(s.buf, text, len);
+        s.cap = 15;
+    } else {
+        s.ptr = text;
+        s.cap = static_cast<uint32_t>(len);
+    }
+    s.size = static_cast<uint32_t>(len);
+}
+
+std::string Read(const GameString* s)
+{
+    if (!s || s->size > 0x10000)
+        return {};
+    return std::string(s->cap >= 16 ? s->ptr : s->buf, s->size);
+}
+
+// The window's HTML as plain text: tags out, the few entities back.
+std::string Plain(const std::string& html)
+{
+    std::string out;
+    bool tag = false;
+    for (size_t i = 0; i < html.size(); ++i) {
+        const char c = html[i];
+        if (c == '<') {
+            if (html.compare(i, 4, "<br>") == 0)
+                out += ' ';
+            tag = true;
+        } else if (c == '>') {
+            tag = false;
+        } else if (!tag) {
+            out += c;
+        }
+    }
+    const struct { const char* from; char to; } entities[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&amp;", '&'}};
+    for (const auto& e : entities)
+        for (size_t p; (p = out.find(e.from)) != std::string::npos;)
+            out.replace(p, std::strlen(e.from), 1, e.to);
+    return out;
+}
+
+using SendFn = void(__thiscall*)(void* group, int window, const GameString* text, int mode, const TextMacro* macro);
+using InstanceFn = void*(__cdecl*)();
+using PrintFn = void(__thiscall*)(void* node, const GameString* html, int colour);
+using GroupPrintFn = void(__thiscall*)(void* node, void* group, int unknown, const GameString* sender,
+                                       const GameString* text, int mode, int colour, int flags);
+
+SendFn g_send = nullptr;
+InstanceFn g_groups = nullptr; // the chat group controller's getter
+PrintFn g_printOriginal = nullptr;
+GroupPrintFn g_groupPrintOriginal = nullptr;
+Listener g_listener = nullptr;
+
+constexpr uint32_t kVicinityId = 0x40000002;
+constexpr int kGroupMap = 0x1C, kGroupName = 0x28, kGroupId = 0x48, kGroupAvailable = 0x54;
+constexpr int kNodeKey = 0x0C, kNodeGroup = 0x28, kNodeIsNil = 0x2D;
+
+// The group whose id is (id, 0), walking the controller's map (each node once; at most a few hundred).
+void* FindGroup(uint32_t id)
+{
+    auto* controller = static_cast<uint8_t*>(g_groups ? g_groups() : nullptr);
+    if (!controller)
+        return nullptr;
+    auto* head = *reinterpret_cast<uint8_t**>(controller + kGroupMap + 4);
+    if (!head)
+        return nullptr;
+    uint8_t* stack[64];
+    int depth = 0, seen = 0;
+    if (uint8_t* root = *reinterpret_cast<uint8_t**>(head + 4); root && !root[kNodeIsNil])
+        stack[depth++] = root;
+    while (depth > 0 && seen++ < 4096) {
+        uint8_t* node = stack[--depth];
+        auto* group = *reinterpret_cast<uint8_t**>(node + kNodeGroup);
+        if (group && *reinterpret_cast<uint32_t*>(group + kGroupId) == id && *reinterpret_cast<uint32_t*>(group + kGroupId + 4) == 0)
+            return group;
+        for (int side : {0, 8}) {
+            uint8_t* child = *reinterpret_cast<uint8_t**>(node + side);
+            if (child && !child[kNodeIsNil] && depth < 64)
+                stack[depth++] = child;
+        }
+    }
+    return nullptr;
+}
+
+void __fastcall Hook_Print(void* node, void* /*edx*/, const GameString* html, int colour)
+{
+    if (g_listener && g_listener(Plain(Read(html)).c_str(), "", ""))
+        return;
+    g_printOriginal(node, html, colour);
+}
+
+void __fastcall Hook_GroupPrint(void* node, void* /*edx*/, void* group, int unknown, const GameString* sender,
+                                const GameString* text, int mode, int colour, int flags)
+{
+    if (g_listener) {
+        const std::string name = group ? Read(reinterpret_cast<const GameString*>(static_cast<uint8_t*>(group) + kGroupName)) : "";
+        if (g_listener(Plain(Read(text)).c_str(), name.c_str(), Read(sender).c_str()))
+            return;
+    }
+    g_groupPrintOriginal(node, group, unknown, sender, text, mode, colour, flags);
+}
+
+} // namespace
+
+bool Init()
+{
+    static bool done = false, ok = false;
+    if (done)
+        return ok;
+    done = true;
+    uint8_t* send = FindUnique(SIG_CHAT_SEND, "chat group send");
+    uint8_t* site = FindUnique(SIG_CHAT_GROUPS, "chat group lookup");
+    uint8_t* print = FindUnique(SIG_CHAT_PRINT, "chat line printer");
+    uint8_t* groupPrint = FindUnique(SIG_CHAT_GROUP_PRINT, "chat group-message printer");
+    if (!send || !site || !print || !groupPrint || site[0] != 0xE8) {
+        Log("[chat] unavailable");
+        return false;
+    }
+    g_send = reinterpret_cast<SendFn>(send);
+    g_groups = reinterpret_cast<InstanceFn>(site + 5 + *reinterpret_cast<const int32_t*>(site + 1));
+    ok = InstallHook("chat line printer", print, &Hook_Print, &g_printOriginal) &&
+         InstallHook("chat group-message printer", groupPrint, &Hook_GroupPrint, &g_groupPrintOriginal);
+    Log("[chat] %s", ok ? "ready" : "unavailable");
+    return ok;
+}
+
+bool Say(const char* text)
+{
+    if (!g_send || !text || !*text)
+        return false;
+    void* vicinity = FindGroup(kVicinityId);
+    if (!vicinity || !static_cast<uint8_t*>(vicinity)[kGroupAvailable]) {
+        Log("[chat] vicinity %s - not said: %s", vicinity ? "not available" : "not found", text);
+        return false;
+    }
+    GameString line;
+    SetView(line, text, std::strlen(text));
+    TextMacro macro;
+    SetEmpty(macro.s1);
+    SetEmpty(macro.s2);
+    g_send(vicinity, 0, &line, 0, &macro);
+    return true;
+}
+
+void SetListener(Listener listener)
+{
+    g_listener = listener;
+}
+
+} // namespace prk::chat

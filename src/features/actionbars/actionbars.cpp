@@ -645,8 +645,9 @@ void HideAll()
 
 // The game's own XP and alien XP bars: CharBarWindow_c windows (GUI 0x1006D7C7) "CCXPBarConfig" and
 // "CCAlienXPBarConfig" (config name at +0x74), made by ControlCenterModule_c::SlotPlayerCharacterAlive.
-// Hidden while the frame shows Clarity's; when it doesn't, the ones Clarity hid are shown again if their own
-// show condition (a CriteriaMonitor_c at +0x90: "dvalue:cc_section1 && dvalue:cc_xp_bar") holds.
+// Each is hidden while the frame shows Clarity's bar of that kind; when it doesn't, the one Clarity hid is
+// shown again if its own show condition (a CriteriaMonitor_c at +0x90: "dvalue:cc_section1 &&
+// dvalue:cc_xp_bar") holds.
 constexpr char kCharBarClass[] = ".?AVCharBarWindow_c@@";
 constexpr int kCharBarConfig = 0x74, kCharBarCriteria = 0x90;
 using EvaluateFn = bool(__thiscall*)(void* self);
@@ -665,7 +666,7 @@ std::string ConfigName(void* window)
     return chars ? std::string(chars, size) : std::string();
 }
 
-void SyncGameXp(void* wc, bool hide)
+void SyncGameXp(void* wc, bool hideXp, bool hideAlien)
 {
     std::vector<void*> hidden;
     gui::ForEachWindow(wc, [&](void* w) {
@@ -674,6 +675,7 @@ void SyncGameXp(void* wc, bool hide)
         const std::string name = ConfigName(w);
         if (name != "CCXPBarConfig" && name != "CCAlienXPBarConfig")
             return;
+        const bool hide = name == "CCXPBarConfig" ? hideXp : hideAlien;
         const bool ours = std::find(g_hiddenGameXp.begin(), g_hiddenGameXp.end(), w) != g_hiddenGameXp.end();
         if (hide) {
             if (gui::WindowVisible(w))
@@ -790,7 +792,8 @@ void Update(HWND hwnd)
     const DWORD tick = GetTickCount();
     if (tick - g_lastXpSync >= 250) {
         g_lastXpSync = tick;
-        SyncGameXp(wc, cfg.enable && cfg.showXp && !g_disabled && gui::InGame());
+        const bool on = cfg.enable && !g_disabled && gui::InGame();
+        SyncGameXp(wc, on && cfg.showXp, on && cfg.showAlienXp);
     }
     if (!cfg.enable || g_disabled || !gui::InGame() || g_bars.empty()) {
         HideAll();
@@ -837,8 +840,11 @@ void Update(HWND hwnd)
     dock.hideEmpty = hideEmpty;
     for (size_t i = 0; i < docked.size(); ++i)
         dock.row[i] = docked[i]->row;
-    if (cfg.showXp)
+    if (cfg.showXp || cfg.showAlienXp) {
         ReadXp(&dock.xp, &dock.alien);
+        dock.xp.shown = dock.xp.shown && cfg.showXp;
+        dock.alien.shown = dock.alien.shown && cfg.showAlienXp;
+    }
 
     if (!docked.empty()) {
         g_layout = ab::LayoutDock(g_metrics, dock.rows, dock.xp.shown, dock.alien.shown);

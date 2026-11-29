@@ -26,13 +26,13 @@
 #include "../../core/hooks.h"
 #include "../../core/log.h"
 #include "../../core/n3.h"
+#include "../../core/planet.h"
 #include "../../core/signatures.h"
 #include "../../core/text_raster.h"
 #include "../../core/wndproc.h"
 #include "../pfmap/pfmap.h"
 
 #include <windows.h>
-#include <wincodec.h>
 
 #include <algorithm>
 #include <cmath>
@@ -191,11 +191,12 @@ enum : int {
     RS_ZENABLE = 7, RS_ZWRITEENABLE = 14, RS_SRCBLEND = 19, RS_DESTBLEND = 20, RS_CULLMODE = 22, RS_ZFUNC = 23,
     RS_ALPHABLENDENABLE = 27, RS_FOGENABLE = 28, RS_LIGHTING = 137,
     TSS_COLOROP = 1, TSS_COLORARG1 = 2, TSS_COLORARG2 = 3, TSS_ALPHAOP = 4, TSS_ALPHAARG1 = 5, TSS_ALPHAARG2 = 6,
-    TSS_ADDRESS = 12,
+    TSS_ADDRESS = 12, TSS_MAGFILTER = 16, TSS_MINFILTER = 17,
 };
 enum : unsigned {
     BLEND_ZERO = 1, BLEND_SRCALPHA = 5, BLEND_INVSRCALPHA = 6, BLEND_DESTCOLOR = 9, CULL_NONE = 1, CMP_LESSEQUAL = 4,
     TOP_MODULATE = 4, TOP_MODULATE2X = 5, TOP_SELECTARG2 = 3, TA_DIFFUSE = 0, TA_TEXTURE = 2, TADDRESS_CLAMP = 3,
+    FILTER_LINEAR = 2, // D3DTFG_LINEAR / D3DTFN_LINEAR
 };
 constexpr unsigned long kFvf = 0x144; // XYZRHW | DIFFUSE | TEX1, as the local map
 // Depth: the GUI draws every window's surfaces at z 0.01 (ViewArea_c::_UpdateVertices) with Z test LESS and
@@ -359,6 +360,21 @@ bool IsClass(void* obj, const char* name)
     return InGui(td, 8 + len) && memcmp(td + 8, name, len) == 0;
 }
 
+// Window::IsVisible / Show only on a window the game isn't taking apart (see gui::WindowVisible): its private
+// data (+0x70) and root view (+0x80 there) still there.
+bool SafeIsVisible(void* window)
+{
+    const auto* priv = window ? *reinterpret_cast<uint8_t* const*>(static_cast<uint8_t*>(window) + 0x70) : nullptr;
+    return priv && *reinterpret_cast<void* const*>(priv + 0x80) && WindowIsVisible(window);
+}
+
+void SafeShow(void* window, bool show)
+{
+    const auto* priv = window ? *reinterpret_cast<uint8_t* const*>(static_cast<uint8_t*>(window) + 0x70) : nullptr;
+    if (priv && *reinterpret_cast<void* const*>(priv + 0x80))
+        WindowShow(window, show);
+}
+
 // The game's compass (CompassWindow_c "compass_window", GUI 0x1006D433; shown while
 // "dvalue:cc_section1 && dvalue:cc_compass") is hidden while the minimap is on, which has its own
 // compass; when it's off, the one Clarity hid comes back if its own condition says so.
@@ -377,15 +393,15 @@ void SyncGameCompass(void* wc, bool hide)
         return;
     }
     if (hide) {
-        if (WindowIsVisible(compass))
-            WindowShow(compass, false);
+        if (SafeIsVisible(compass))
+            SafeShow(compass, false);
         gui::MouseThrough(compass, true); // hidden, it still took the tooltips where it is
         g_hiddenCompass = compass;
     } else if (g_hiddenCompass == compass) {
         g_hiddenCompass = nullptr;
         gui::MouseThrough(compass, false);
         if (CriteriaEvaluate && CriteriaEvaluate(static_cast<uint8_t*>(compass) + kCompassCriteria))
-            WindowShow(compass, true);
+            SafeShow(compass, true);
     }
 }
 
@@ -889,31 +905,12 @@ void Ground(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, f
 // switches levels, as the planet map window's (GUI 0x1004B447 / 0x1004B468: ZoomLev +1 / -1 within the
 // levels, each shown as it is): here too, + and - go up and down the levels, a texel a GUI unit.
 // [Minimap] PlanetLevel (-1 = the most detailed). Inside (dungeons, buildings, missions: playfields not
-// on the maps) it shows the last place you were outdoors.
-constexpr double kPlanetOriginX = 31022.0, kPlanetOriginZ = 24880.0, kPlanetSpanX = 18751.0, kPlanetSpanZ = 24115.0;
+// on the maps) it shows the last place you were outdoors. The files are read by core/planet.
 constexpr size_t kTileCacheMax = 48;
 
-struct PlanetLevel {
-    int texture = 128, cols = 0, rows = 0;
-    int left = 0, top = 0, right = 0, bottom = 0; // MapRect
-    std::vector<uint32_t> pos;                    // FilePos, column by column
-    int file = 0;                                 // its File (each level names one; maps differ in sharing)
-};
-struct TileFile {
-    std::string name;                // as in the index
-    std::wstring path;
-    std::vector<uint32_t> sortedPos; // every FilePos into it, for the tiles' lengths
-    uint64_t size = 0;
-};
-struct ZoneCoords {
-    float x = 0, z = 0, xscale = 1, zscale = 1;
-};
-struct PlanetMap {
-    bool loaded = false, ok = false;
-    std::vector<TileFile> files;
-    std::vector<PlanetLevel> levels; // as in the index, the overview first
-    std::map<uint32_t, ZoneCoords> zones;
-};
+using PlanetLevel = planet::Level;
+using ZoneCoords = planet::Zone;
+using PlanetMap = planet::Map;
 constexpr int kMaps = 2; // the Rubi-Ka map, the Shadowlands map
 const char* const kMapDValue[kMaps] = {"PlanetMapIndexFile", "ShadowlandMapIndexFile"};
 const char* const kMapDefault[kMaps] = {"Normal/PlanetMapIndexNormal.txt", "Shadowlands/ShadowlandsMap.txt"};
@@ -942,7 +939,6 @@ constexpr float kPanMoveM = 0.5f;     // moving this far centres the local map
 std::map<uint64_t, void*> g_planetTiles; // map, level, column, row -> RTexture_t (game thread)
 int g_planetLevel = -1;                  // the level shown (game thread)
 int g_planetLevelSeen = -2;              // [Minimap] PlanetLevel as last taken
-IWICImagingFactory* g_wic = nullptr;
 
 // A DValue as text ("" if it isn't set). VS2010 std::string: 16-byte buffer or pointer, size, capacity.
 std::string DValueText(const char* name)
@@ -971,189 +967,54 @@ std::wstring ClientPath(const wchar_t* rel)
     return std::wstring(dir) + L"\\cd_image\\textures\\PlanetMap\\" + rel;
 }
 
-std::string Attr(const std::string& line, const char* name)
-{
-    const std::string key = std::string(" ") + name + "=\"";
-    const size_t a = line.find(key);
-    if (a == std::string::npos)
-        return {};
-    const size_t b = line.find('"', a + key.size());
-    return b == std::string::npos ? std::string() : line.substr(a + key.size(), b - a - key.size());
-}
-
-std::wstring Widen(std::string s)
-{
-    for (char& c : s)
-        if (c == '/')
-            c = '\\';
-    return std::wstring(s.begin(), s.end());
-}
-
-void LoadPlanet(PlanetMap& pm, const std::string& indexFile)
-{
-    pm = PlanetMap{};
-    pm.loaded = true;
-    std::ifstream index(ClientPath(Widen(indexFile).c_str()));
-    if (!index) {
-        Log("[minimap] planet map index %s not found", indexFile.c_str());
-        return;
-    }
-    std::string line, coordsFile, tileFile;
-    std::vector<PlanetLevel> levels;
-    auto fileIndex = [&](const std::string& name) {
-        for (size_t i = 0; i < pm.files.size(); ++i)
-            if (pm.files[i].name == name)
-                return static_cast<int>(i);
-        pm.files.push_back(TileFile{name, ClientPath(Widen(name).c_str()), {}, 0});
-        return static_cast<int>(pm.files.size() - 1);
-    };
-    while (std::getline(index, line)) {
-        std::istringstream in(line);
-        std::string key;
-        in >> key;
-        if (key == "CoordsFile")
-            in >> coordsFile;
-        else if (key == "File")
-            in >> tileFile;
-        else if (key == "TextureSize") {
-            levels.emplace_back();
-            in >> levels.back().texture;
-            levels.back().file = tileFile.empty() ? -1 : fileIndex(tileFile);
-        } else if (levels.empty())
-            continue;
-        else if (key == "Tiles")
-            in >> levels.back().cols >> levels.back().rows;
-        else if (key == "MapRect")
-            in >> levels.back().left >> levels.back().top >> levels.back().right >> levels.back().bottom;
-        else if (key == "FilePos") {
-            uint32_t pos = 0;
-            in >> pos;
-            levels.back().pos.push_back(pos);
-        }
-    }
-    for (TileFile& f : pm.files) {
-        WIN32_FILE_ATTRIBUTE_DATA fa{};
-        if (GetFileAttributesExW(f.path.c_str(), GetFileExInfoStandard, &fa))
-            f.size = (static_cast<uint64_t>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
-    }
-    for (const PlanetLevel& l : levels)
-        if (l.file >= 0 && pm.files[static_cast<size_t>(l.file)].size > 0 && l.cols > 0 && l.rows > 0 && l.cols < 16384 &&
-            l.rows < 16384 && l.pos.size() == static_cast<size_t>(l.cols) * l.rows && l.right > l.left && l.bottom > l.top)
-            pm.levels.push_back(l);
-    if (pm.levels.empty() || coordsFile.empty()) {
-        Log("[minimap] planet map index %s not understood (or its tile files missing)", indexFile.c_str());
-        return;
-    }
-    for (const PlanetLevel& l : pm.levels) {
-        std::vector<uint32_t>& sorted = pm.files[static_cast<size_t>(l.file)].sortedPos;
-        sorted.insert(sorted.end(), l.pos.begin(), l.pos.end());
-    }
-    for (TileFile& f : pm.files)
-        std::sort(f.sortedPos.begin(), f.sortedPos.end());
-    std::ifstream coords(ClientPath(Widen(coordsFile).c_str()));
-    while (std::getline(coords, line)) {
-        if (line.find("<Playfield") == std::string::npos)
-            continue;
-        ZoneCoords zc;
-        const std::string id = Attr(line, "id");
-        if (id.empty())
-            continue;
-        zc.x = static_cast<float>(atof(Attr(line, "x").c_str()));
-        zc.z = static_cast<float>(atof(Attr(line, "z").c_str()));
-        const std::string xs = Attr(line, "xscale"), zs = Attr(line, "zscale");
-        zc.xscale = xs.empty() ? 1.0f : static_cast<float>(atof(xs.c_str()));
-        zc.zscale = zs.empty() ? 1.0f : static_cast<float>(atof(zs.c_str()));
-        pm.zones[static_cast<uint32_t>(atoi(id.c_str()))] = zc;
-    }
-    pm.ok = !pm.zones.empty();
-    for (const PlanetLevel& l : pm.levels)
-        Log("[minimap] planet map level: %dx%d tiles of %d px from %s", l.cols, l.rows, l.texture,
-            pm.files[static_cast<size_t>(l.file)].name.c_str());
-    Log("[minimap] planet map %s: %zu levels, %zu zones%s", indexFile.c_str(), pm.levels.size(),
-        pm.zones.size(), pm.ok ? "" : " - no zones in its coordinates file");
-}
-
-// A PNG to ARGB with Windows' own decoder (WIC).
-bool DecodePng(const uint8_t* data, size_t n, std::vector<uint32_t>* out, int* w, int* h)
-{
-    if (!g_wic) {
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); // the game thread's COM, if it has none yet
-        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&g_wic)))) {
-            g_wic = nullptr;
-            return false;
-        }
-    }
-    IWICStream* stream = nullptr;
-    IWICBitmapDecoder* decoder = nullptr;
-    IWICBitmapFrameDecode* frame = nullptr;
-    IWICFormatConverter* conv = nullptr;
-    bool ok = false;
-    UINT uw = 0, uh = 0;
-    if (SUCCEEDED(g_wic->CreateStream(&stream)) &&
-        SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(data), static_cast<DWORD>(n))) &&
-        SUCCEEDED(g_wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
-        SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(g_wic->CreateFormatConverter(&conv)) &&
-        SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
-                                   WICBitmapPaletteTypeCustom)) &&
-        SUCCEEDED(conv->GetSize(&uw, &uh)) && uw > 0 && uh > 0 && uw <= 1024 && uh <= 1024) {
-        out->assign(static_cast<size_t>(uw) * uh, 0);
-        ok = SUCCEEDED(conv->CopyPixels(nullptr, uw * 4, uw * uh * 4, reinterpret_cast<BYTE*>(out->data())));
-        *w = static_cast<int>(uw);
-        *h = static_cast<int>(uh);
-    }
-    if (conv)
-        conv->Release();
-    if (frame)
-        frame->Release();
-    if (decoder)
-        decoder->Release();
-    if (stream)
-        stream->Release();
-    return ok;
-}
-
 uint64_t TileKey(int map, int level, int col, int row)
 {
     return (static_cast<uint64_t>(map) << 48) | (static_cast<uint64_t>(level) << 32) | (static_cast<uint64_t>(col) << 16) |
            static_cast<uint64_t>(row);
 }
 
-void DropTiles(int map)
+// The planet tiles the mission map has drawn (DrawPlanetArea), kept apart from the minimap's: each trims its
+// own to what it shows.
+std::map<uint64_t, void*> g_areaTiles;
+
+using TileCache = std::map<uint64_t, void*>;
+
+void DropTiles(TileCache& cache, int map)
 {
-    for (auto it = g_planetTiles.begin(); it != g_planetTiles.end();) {
+    for (auto it = cache.begin(); it != cache.end();) {
         if (map < 0 || static_cast<int>(it->first >> 48) == map) {
             if (it->second)
                 ReleaseTexture(it->second);
-            it = g_planetTiles.erase(it);
+            it = cache.erase(it);
         } else {
             ++it;
         }
     }
 }
 
-// Tile (col, row) of a level of a map as a texture; made the first time, kept while near you.
-void* PlanetTile(const PlanetMap& pm, int map, int level, int col, int row)
+void DropTiles(int map)
+{
+    DropTiles(g_planetTiles, map);
+    DropTiles(g_areaTiles, map);
+}
+
+// Tile (col, row) of a level of a map as a texture; made the first time, kept while near you. *budget: how
+// many may still be made (read and decoded) now; one that isn't made yet when it's 0 comes back null.
+void* PlanetTile(TileCache& cache, const PlanetMap& pm, int map, int level, int col, int row, int* budget = nullptr)
 {
     const uint64_t key = TileKey(map, level, col, row);
-    auto it = g_planetTiles.find(key);
-    if (it != g_planetTiles.end())
+    auto it = cache.find(key);
+    if (it != cache.end())
         return it->second;
-    void*& slot = g_planetTiles[key];
-    const PlanetLevel& l = pm.levels[static_cast<size_t>(level)];
-    const uint32_t pos = l.pos[static_cast<size_t>(col) * l.rows + row];
-    const TileFile& file = pm.files[static_cast<size_t>(l.file)];
-    auto next = std::upper_bound(file.sortedPos.begin(), file.sortedPos.end(), pos);
-    const uint64_t end = next != file.sortedPos.end() ? *next : file.size;
-    if (end <= pos || end - pos > (4u << 20))
-        return slot;
-    std::vector<uint8_t> png(static_cast<size_t>(end - pos));
-    std::ifstream f(file.path, std::ios::binary);
-    f.seekg(pos);
-    if (!f.read(reinterpret_cast<char*>(png.data()), static_cast<std::streamsize>(png.size())))
-        return slot;
+    if (budget) {
+        if (*budget <= 0)
+            return nullptr;
+        --*budget;
+    }
+    void*& slot = cache[key];
     std::vector<uint32_t> argb;
     int w = 0, h = 0;
-    if (!DecodePng(png.data(), png.size(), &argb, &w, &h))
+    if (!planet::ReadTile(pm, level, col, row, &argb, &w, &h))
         return slot;
     void* tex = game::CreateTextureARGB("clarity_minimap_planet", w, h);
     if (tex && game::WriteTexture(tex, argb.data(), w, h))
@@ -1182,9 +1043,7 @@ void TrimPlanetTiles(int map, int level, int col, int row)
 // Where a place (x, z in a zone) is on a level of a planet map (pixels).
 void PlanetPixel(const ZoneCoords& z, const PlanetLevel& l, float x, float zz, float* px, float* py)
 {
-    const double w = l.right - l.left, h = l.bottom - l.top;
-    *px = static_cast<float>((z.x + x - kPlanetOriginX) * (w / kPlanetSpanX) * z.xscale + l.left);
-    *py = static_cast<float>(h - ((z.z + zz - kPlanetOriginZ) * (h / kPlanetSpanZ) * z.zscale + l.top));
+    planet::Pixel(z, l, x, zz, px, py);
 }
 
 // The player's map choices, read again every second; a changed choice drops that map.
@@ -1201,7 +1060,7 @@ void ReadMapChoice()
         if (file != g_mapFile[m] || !g_maps[m].loaded) {
             g_mapFile[m] = file;
             DropTiles(m);
-            LoadPlanet(g_maps[m], file);
+            planet::Load(g_maps[m], ClientPath(L""), file, "minimap");
         }
     }
 }
@@ -1342,8 +1201,7 @@ bool Planet(void* viewport, const void* n3, float cx, float cy, float r, float* 
     *youX = cx + (ux - px);
     *youY = cy + (uy - py);
     g_view = PlanetView{map, level, px, py};
-    g_ppmX = static_cast<float>((l.right - l.left) / kPlanetSpanX * z.xscale);
-    g_ppmZ = static_cast<float>((l.bottom - l.top) / kPlanetSpanZ * z.zscale);
+    planet::PixelsPerMetre(z, l, &g_ppmX, &g_ppmZ);
     const float k = 1.0f, t = static_cast<float>(l.texture);
     const float reach = r / k;
     const int c0 = std::max(0, static_cast<int>(std::floor((px - reach) / t)));
@@ -1352,7 +1210,7 @@ bool Planet(void* viewport, const void* n3, float cx, float cy, float r, float* 
     const int r1 = std::min(l.rows - 1, static_cast<int>(std::floor((py + reach) / t)));
     for (int row = r0; row <= r1; ++row)
         for (int col = c0; col <= c1; ++col)
-            if (void* tex = PlanetTile(pm, map, level, col, row))
+            if (void* tex = PlanetTile(g_planetTiles, pm, map, level, col, row))
                 ScreenQuad(viewport, g_textured, tex, 0xFFFFFFFF, cx + (col * t - px) * k, cy + (row * t - py) * k,
                            cx + ((col + 1) * t - px) * k, cy + ((row + 1) * t - py) * k, 0.0f, 1.0f, cx, cy, r);
     TrimPlanetTiles(map, level, static_cast<int>(px / t), static_cast<int>(py / t));
@@ -2352,8 +2210,8 @@ void Update(HWND hwnd)
     const MinimapConfig& cfg = Cfg().minimap;
     const bool on = MinimapWanted();
     if (!on) {
-        if (g_map.window && WindowIsVisible(g_map.window))
-            WindowShow(g_map.window, false);
+        if (g_map.window && SafeIsVisible(g_map.window))
+            SafeShow(g_map.window, false);
         return;
     }
     if (!g_flat) {
@@ -2372,7 +2230,7 @@ void Update(HWND hwnd)
     GuiPoint screen{};
     const float k = GuiPerPx(hwnd, &screen);
     if (g_map.window && cfg.size != g_map.sizeSeen) { // a new size: a new window
-        WindowShow(g_map.window, false);
+        SafeShow(g_map.window, false);
         Forget();
         g_wc = wc;
     }
@@ -2393,8 +2251,8 @@ void Update(HWND hwnd)
         g_map.y = std::clamp(g_map.y, 0.0f, std::max(0.0f, screen.y - g_map.gw));
         WindowMoveTo(g_map.window, g_map.x, g_map.y);
     }
-    if (!WindowIsVisible(g_map.window))
-        WindowShow(g_map.window, true);
+    if (!SafeIsVisible(g_map.window))
+        SafeShow(g_map.window, true);
     if (const void* pf = game::CurrentPlayfield(); pf != g_panPlayfield) { // a new playfield: centred on you
         g_panPlayfield = pf;
         g_pan = Pan{};
@@ -2433,7 +2291,7 @@ float g_dragX = 0.0f, g_dragY = 0.0f;
 // Over the minimap: the GUI's window under the mouse is ours, and the point is inside its round frame.
 bool Over(HWND hwnd, LPARAM lp)
 {
-    if (!g_map.window || !g_wc || !WindowIsVisible(g_map.window) || MouseWindow(g_wc) != g_map.window)
+    if (!g_map.window || !g_wc || !SafeIsVisible(g_map.window) || MouseWindow(g_wc) != g_map.window)
         return false;
     GuiPoint screen{};
     const float k = GuiPerPx(hwnd, &screen);
@@ -2446,7 +2304,7 @@ bool Over(HWND hwnd, LPARAM lp)
 // Where a client-area point is, in GUI units relative to the minimap's centre; the map's radius too.
 bool Relative(HWND hwnd, int px, int py, float* dx, float* dy, float* mapR)
 {
-    if (!g_map.window || !g_wc || !WindowIsVisible(g_map.window))
+    if (!g_map.window || !g_wc || !SafeIsVisible(g_map.window))
         return false;
     GuiPoint screen{};
     const float k = GuiPerPx(hwnd, &screen);
@@ -2637,7 +2495,214 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
     }
 }
 
+bool g_resolved = false; // ResolveAll succeeded: the planet maps can be read
+
+// --- a planet map in a rectangle (the mission map) -----------------------------------------------
+
+// The render states and images the planet drawing needs, made the first time (also with the minimap off).
+void* g_scaled = nullptr; // as g_textured, filtered (the mission map's tiles when the wheel has scaled them)
+
+bool EnsureAreaDrawing()
+{
+    if (!g_textured)
+        g_textured = MakeBlob(Blob::Textured);
+    if (!g_scaled) {
+        g_scaled = MakeBlob(Blob::Textured);
+        if (g_scaled) {
+            BlobSetTss(g_scaled, 0, TSS_MAGFILTER, FILTER_LINEAR);
+            BlobSetTss(g_scaled, 0, TSS_MINFILTER, FILTER_LINEAR);
+        }
+    }
+    if (!g_depth)
+        g_depth = MakeBlob(Blob::Depth);
+    if (!g_atlasesMade)
+        MakeAtlases();
+    return g_textured && g_depth && g_scaled;
+}
+
+// The screen rectangle x0..x1, y0..y1 with the texture's (u0, v0)-(u1, v1) on it, cut to cl..cr, ct..cb.
+void ClippedQuad(void* viewport, void* tex, uint32_t argb, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1,
+                 float cl, float ct, float cr, float cb, void* blob = nullptr)
+{
+    if (!blob)
+        blob = g_textured;
+    if (x1 <= cl || x0 >= cr || y1 <= ct || y0 >= cb || x1 <= x0 || y1 <= y0)
+        return;
+    auto cut = [](float& a0, float& a1, float& t0, float& t1, float lo, float hi) {
+        const float span = a1 - a0, ts = t1 - t0;
+        if (a0 < lo) {
+            t0 += ts * (lo - a0) / span;
+            a0 = lo;
+        }
+        if (a1 > hi) {
+            t1 -= ts * (a1 - hi) / span;
+            a1 = hi;
+        }
+    };
+    float ax0 = x0, ax1 = x1, ay0 = y0, ay1 = y1, tu0 = u0, tu1 = u1, tv0 = v0, tv1 = v1;
+    cut(ax0, ax1, tu0, tu1, cl, cr);
+    cut(ay0, ay1, tv0, tv1, ct, cb);
+    if (!Begin(viewport, blob, tex))
+        return;
+    // Texel centres on pixel centres, as Blit.
+    Vertex v[4] = {V(ax0 - 0.5f, ay0 - 0.5f, argb, tu0, tv0), V(ax1 - 0.5f, ay0 - 0.5f, argb, tu1, tv0),
+                   V(ax1 - 0.5f, ay1 - 0.5f, argb, tu1, tv1), V(ax0 - 0.5f, ay1 - 0.5f, argb, tu0, tv1)};
+    RenderFan(*RenderInstance, kFvf, v, 4, 0);
+    End(viewport, blob);
+}
+
+void ClippedImage(void* viewport, const Image& img, float x, float y, uint32_t argb, float cl, float ct, float cr, float cb)
+{
+    if (!img.tex)
+        return;
+    const float k = 1.0f / img.size;
+    x = std::round(x);
+    y = std::round(y);
+    ClippedQuad(viewport, img.tex, argb, x, y, x + img.w, y + img.h, 0.0f, 0.0f, img.w * k, img.h * k, cl, ct, cr, cb);
+}
+
+// The GUI's depth over a rectangle, nothing drawn (as DepthDisc).
+void DepthRect(void* viewport, float l, float t, float r, float b)
+{
+    if (!Begin(viewport, g_depth, nullptr))
+        return;
+    Vertex v[4] = {Vertex{l, t, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}, Vertex{r, t, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f},
+                   Vertex{r, b, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}, Vertex{l, b, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}};
+    RenderFan(*RenderInstance, kFvf, v, 4, 0);
+    End(viewport, g_depth);
+}
+
+constexpr size_t kAreaTilesMax = 900; // scaled down (to 10%), a detailed level's tiles in sight can be hundreds
+constexpr int kAreaTilesPerFrame = 3; // tiles read and decoded a frame: no hitch when a level first shows
+
 } // namespace
+
+void DrawPlanetArea(void* viewport, int map, int level, float originX, float originY, float l, float t, float r, float b,
+                    const AreaMark* marks, int count, const AreaHole* holes, int holeCount, float scale)
+{
+    if (!(scale > 0.05f))
+        scale = 1.0f;
+    const bool unscaled = std::fabs(scale - 1.0f) < 1e-3f;
+    if (!g_resolved || !viewport || !*RenderInstance || map < 0 || map >= kMaps || !EnsureAreaDrawing())
+        return;
+    const planet::Map& pm = g_maps[map];
+    if (!pm.ok || level < 0 || level >= static_cast<int>(pm.levels.size()))
+        return;
+    g_opacity = 1.0f;
+    const planet::Level& lv = pm.levels[static_cast<size_t>(level)];
+    const float tex = static_cast<float>(lv.texture);
+    // The level's pixel (px, py) is on the screen at (l + (px - originX) * scale, t + (py - originY) * scale).
+    const int c0 = std::max(0, static_cast<int>(std::floor(originX / tex)));
+    const int c1 = std::min(lv.cols - 1, static_cast<int>(std::floor((originX + (r - l) / scale) / tex)));
+    const int r0 = std::max(0, static_cast<int>(std::floor(originY / tex)));
+    const int r1 = std::min(lv.rows - 1, static_cast<int>(std::floor((originY + (b - t) / scale) / tex)));
+    // Scaled, more tiles come into sight at once: more of them read a frame.
+    int budget = unscaled ? kAreaTilesPerFrame : (scale < 0.3f ? kAreaTilesPerFrame * 3 : kAreaTilesPerFrame * 2);
+    for (int row = r0; row <= r1; ++row)
+        for (int col = c0; col <= c1; ++col)
+            if (void* tile = PlanetTile(g_areaTiles, pm, map, level, col, row, &budget)) {
+                const float x = l + (col * tex - originX) * scale, y = t + (row * tex - originY) * scale;
+                ClippedQuad(viewport, tile, 0xFFFFFFFF, x, y, x + tex * scale, y + tex * scale, 0.0f, 0.0f, 1.0f, 1.0f, l, t, r, b,
+                            unscaled ? g_textured : g_scaled);
+            }
+    // Let go of the tiles out of sight when there are many.
+    if (g_areaTiles.size() > kAreaTilesMax) {
+        for (auto it = g_areaTiles.begin(); it != g_areaTiles.end();) {
+            const int m = static_cast<int>(it->first >> 48), lvl = static_cast<int>((it->first >> 32) & 0xFFFF);
+            const int c = static_cast<int>((it->first >> 16) & 0xFFFF), rw = static_cast<int>(it->first & 0xFFFF);
+            if (m != map || lvl != level || c < c0 - 1 || c > c1 + 1 || rw < r0 - 1 || rw > r1 + 1) {
+                if (it->second)
+                    ReleaseTexture(it->second);
+                it = g_areaTiles.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    // The marks, in the planet map window's images: a mission's point is the image's (8, 0), yours (8, 8).
+    for (int i = 0; i < count; ++i) {
+        const AreaMark& m = marks[i];
+        const float x = l + (m.x - originX) * scale, y = t + (m.y - originY) * scale; // drawn 1:1 at their scaled place
+        const uint32_t argb = (static_cast<uint32_t>(std::clamp(m.alpha, 0.0f, 1.0f) * 255.0f + 0.5f) << 24) | 0xFFFFFF;
+        if (m.tex) {
+            const float ix = std::round(x - m.hotX), iy = std::round(y - m.hotY);
+            ClippedQuad(viewport, m.tex, argb, ix, iy, ix + m.w, iy + m.h, 0.0f, 0.0f, m.u1, m.v1, l, t, r, b);
+        } else if (m.you)
+            ClippedImage(viewport, g_planetYou, x - kPlanetYouHotspot, y - kPlanetYouHotspot, argb, l, t, r, b);
+        else
+            ClippedImage(viewport, g_wpPlanet, x - kPlanetMissionHotX, y - kPlanetMissionHotY, argb, l, t, r, b);
+    }
+    // The depth over the rectangle but the holes: in bands between the holes' top and bottom edges, each band
+    // written left to right in the stretches no hole covers.
+    holeCount = holes ? std::clamp(holeCount, 0, kMaxAreaHoles) : 0;
+    AreaHole hs[kMaxAreaHoles];
+    float ys[2 * kMaxAreaHoles + 2];
+    int ny = 0;
+    ys[ny++] = t;
+    ys[ny++] = b;
+    for (int i = 0; i < holeCount; ++i) {
+        hs[i] = AreaHole{std::clamp(holes[i].l, l, r), std::clamp(holes[i].t, t, b), std::clamp(holes[i].r, l, r), std::clamp(holes[i].b, t, b)};
+        ys[ny++] = hs[i].t;
+        ys[ny++] = hs[i].b;
+    }
+    std::sort(ys, ys + ny);
+    for (int k = 0; k + 1 < ny; ++k) {
+        const float y0 = ys[k], y1 = ys[k + 1];
+        if (y1 <= y0)
+            continue;
+        struct Span {
+            float from, to;
+        };
+        Span xs[kMaxAreaHoles];
+        int nx = 0; // the holes across this band, as x spans
+        for (int i = 0; i < holeCount; ++i)
+            if (hs[i].t <= y0 && hs[i].b >= y1 && hs[i].r > hs[i].l)
+                xs[nx++] = Span{hs[i].l, hs[i].r};
+        std::sort(xs, xs + nx, [](const Span& a, const Span& c) { return a.from < c.from; });
+        float x = l;
+        for (int i = 0; i < nx; ++i) {
+            if (xs[i].from > x)
+                DepthRect(viewport, x, y0, xs[i].from, y1);
+            x = std::max(x, xs[i].to);
+        }
+        if (x < r)
+            DepthRect(viewport, x, y0, r, y1);
+    }
+    ResetMaterial(viewport);
+}
+
+const planet::Map* PlanetMap(int which)
+{
+    if (!g_resolved || which < 0 || which >= kMaps)
+        return nullptr;
+    ReadMapChoice();
+    return g_maps[which].ok ? &g_maps[which] : nullptr;
+}
+
+int PlanetMapOf(uint32_t zone)
+{
+    if (!g_resolved)
+        return -1;
+    ReadMapChoice();
+    return MapOf(zone);
+}
+
+bool PlanetSpot(int* map, uint32_t* zone, float* x, float* z)
+{
+    if (!g_resolved)
+        return false;
+    const void* n3 = N3Instance();
+    if (!n3)
+        return false;
+    ReadMapChoice();
+    Spot spot;
+    if (!Where(n3, map, &spot))
+        return false;
+    *zone = spot.zone;
+    *x = spot.x;
+    *z = spot.z;
+    return true;
+}
 
 bool Install()
 {
@@ -2645,6 +2710,7 @@ bool Install()
         Log("[minimap] disabled");
         return false;
     }
+    g_resolved = true;
     if (uint8_t* get = FindUnique(SIG_MAPDATA_GET, "MapData_c getter"))
         g_mapData = *reinterpret_cast<void***>(get + 2);
     else

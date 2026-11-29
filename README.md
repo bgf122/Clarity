@@ -50,8 +50,8 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
   - The game's options still decide how many bars there are, and every slot works as before: drag and drop, use, cooldowns, tooltips.
   - The first bars (Bars in the frame: 1 to 4) sit side by side in one frame, with your XP and alien XP bars across its top. The other bars float on their own.
   - Each slot shows its hotkey. Each bar in the frame has its own page control: the up arrow (or mouse wheel up) goes to the next row.
-  - The game's own XP bars are hidden while the action bars show XP.
-  - Settings: Enabled, Locked, Bars in the frame, Hide Empty Slots, Show Keys and Show XP Bars.
+  - The XP bar and the alien XP bar can each be turned off. The game's own bar of each kind is hidden while the action bars show theirs.
+  - Settings: Enabled, Locked, Bars in the frame, Hide Empty Slots, Show Keys, Show XP Bar and Show Alien XP Bar.
 
 - **Buff frame** (off by default: Options > Clarity > Buffs): your running nanos as icons in place of the game's NCU window.
   - Buffs first, then debuffs on a new row, each sorted by time left with the next to end last. The time left is under each icon, and the icon empties as the game's NCU window shows it. Under 10 seconds left a nano pulses.
@@ -64,6 +64,8 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
 - **Movable timer bars** (off by default: untick **Timer Bars Locked** in Options > Clarity > Frames): drag the game's timer bars (attack, nano, perk, item...) where you want them. While they're unlocked, a gold bar shows where they start, so there's always something to drag. Lock them again once they're placed.
 
 - **Hide alien smoke** (Options > Clarity > Misc, on by default): the glowing smoke clouds under the alien ships (ICC Shuttleport, ICC Assembly Hall, Serenity Islands, the Superior Organization HQs and more) are very heavy on the graphics card and none of the game's options remove them. Switching it takes effect at once.
+
+- **Advanced mission terminal layout** (Options > Clarity > Misc, on by default): the mission terminal's window is laid out anew. The offered missions are a list of cards (the mission type's icon, the title, each reward with its icon and name, the cash and XP); click a card to select that mission, shift-click it for the mission's info, or shift-click a reward for the item's. On the right, a planet map shows the missions as round badges numbered 1 to 5, in the list's order (the minimap's buttons' look). The selected mission's badge has a gold outline; clicking a badge selects that mission. Selecting a mission centres the map on it. The **−** / **+** buttons in its corner step through the map's levels; the mouse wheel zooms in and out on the level shown; dragging the map moves it. It uses the planet map you picked in the game's planet map window. Under the list, the **chosen reward** (Project Rubi-Ka's `.mishroll`): the item you've chosen, its QL and the cost a roll, with **Choose…** (a Mission Reward window: type the item's id and, if you like, the QL) and **Clear** (back to random rewards).
 
 - **Show alien mission layout** (Options > Clarity > Misc, off by default): in the alien mission zones the game draws the map's rooms black on the black map. Clarity draws them in green, with or without ao-vk.
 
@@ -94,7 +96,7 @@ Open **Options → Clarity** in game, or edit `Clarity.ini` while the game runs:
 - `[Colors]`: per-colour overrides;
 - `[Nameplates]`: on/off, style, sizes, opacity, overlapping, which plates (players, NPCs, pets), and the Modern style's options;
 - `[Bars]`: the frames: on/off, locked, size, and where each frame is; the timer bars: locked and where they are;
-- `[Effects]`: hiding the alien smoke, other scenery effects by id, and the alien mission map's green rooms;
+- `[Effects]`: hiding the alien smoke, other scenery effects by id, the alien mission map's green rooms, and the advanced mission terminal layout;
 - `[Minimap]`: on/off, locked, shown, size, opacity, zoom, layer, the planet map's level, and where it is;
 - `[ActionBars]`: on/off, locked, how many bars sit in the frame, hiding empty slots, hotkeys, XP bars, and where the frame is;
 - `[Buffs]`: on/off, locked, shown, opacity, direction, and where the frame is and how big.

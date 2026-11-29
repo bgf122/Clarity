@@ -198,6 +198,7 @@ const Item kItems[] = {
 
     {"CLR_HideShipSmoke", L"HideShipSmoke", "Hide Alien Smoke Particles", EB(hideShipSmoke)},
     {"CLR_AlienMap", L"AlienMap", "Show Alien Mission Layout", EB(alienMap)},
+    {"CLR_MissionMap", L"MissionMap", "Advanced Mission Terminal Layout", EB(missionMap)},
 
     {"CLR_MmEnable", L"Enable", "Enabled", MB(enable)},
     {"CLR_MmLocked", L"Locked", "Locked", MB(locked)},
@@ -209,7 +210,8 @@ const Item kItems[] = {
     {"CLR_AbDocked", L"Docked", "Bars in the frame:", AI(docked, 1, 4, "%.0f")},
     {"CLR_AbHideEmpty", L"HideEmpty", "Hide Empty Slots", AB(hideEmpty)},
     {"CLR_AbShowKeys", L"ShowKeys", "Show Keys", AB(showKeys)},
-    {"CLR_AbShowXp", L"ShowXP", "Show XP Bars", AB(showXp)},
+    {"CLR_AbShowXp", L"ShowXP", "Show XP Bar", AB(showXp)},
+    {"CLR_AbShowAlienXp", L"ShowAlienXP", "Show Alien XP Bar", AB(showAlienXp)},
 
     {"CLR_BfEnable", L"Enable", "Enabled", FB(enable)},
     {"CLR_BfLocked", L"Locked", "Locked", FB(locked)},

@@ -12,7 +12,9 @@
 #include "../../core/log.h"
 #include "../../core/wndproc.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace prk::hideui {
 
@@ -29,12 +31,40 @@ struct SpriteNode {
     void* value; // RenderSpriteBase_t*
 };
 
-// The stand-in: only slot 1 (Render) is called through the list.
-void __fastcall NoRender(void* /*self*/, void* /*edx*/, void* /*viewport*/, float /*alpha*/) {}
-void* g_standInVtable[2] = {nullptr, reinterpret_cast<void*>(&NoRender)};
+// The stand-in: a whole RenderSpriteBase_t (DisplaySystem constructor 0x1007A86C: 0x28 bytes, a vtable
+// of six), because the game reads more of a list entry than its Render slot:
+//  - each frame, before drawing (0x1007BD7D): if the byte at +4 is set, it calls slot 5 and then slot 4;
+//  - a new sprite is put in the list by layer (0x1007BE90), read from every entry's +0x0C.
+// It used to be the vtable pointer alone, so those reads landed in whatever variable came next (the
+// bars' GUI-units-per-pixel float: 1.0 has a zero low byte, any other value set the "flag" and the game
+// called through a vtable slot that wasn't there).
 struct StandIn {
-    void** vtable = g_standInVtable;
-} g_standIn;
+    void** vtable;
+    uint8_t scheduled; // +0x04 a sprite-info change is waiting (never, here)
+    uint8_t pad[3];
+    uint32_t user;     // +0x08 passed to slot 4
+    int32_t layer;     // +0x0C
+    int32_t flags;     // +0x10
+    uint8_t active;    // +0x14 set / cleared by slots 2 / 3, returned by slot 5
+    uint8_t pad2[3];
+    float area[4];     // +0x18
+};
+static_assert(sizeof(StandIn) == 0x28, "RenderSpriteBase_t is 0x28 bytes");
+static_assert(offsetof(StandIn, layer) == 0x0C && offsetof(StandIn, area) == 0x18, "RenderSpriteBase_t layout");
+
+// Its virtual functions, as RenderSpriteBase_t's own (vtable 0x10091438) but doing nothing.
+void* __fastcall StandInDelete(void* self, void* /*edx*/, unsigned /*flags*/) { return self; }
+void __fastcall NoRender(void* /*self*/, void* /*edx*/, void* /*viewport*/, float /*alpha*/) {}
+void __fastcall StandInNothing(void* /*self*/, void* /*edx*/) {}                     // Activate / Deactivate
+void __fastcall StandInChange(void* /*self*/, void* /*edx*/, uint32_t /*user*/) {}   // the sprite-info change
+bool __fastcall StandInReady(void* /*self*/, void* /*edx*/) { return false; }
+
+void* g_standInVtable[6] = {
+    reinterpret_cast<void*>(&StandInDelete), reinterpret_cast<void*>(&NoRender),
+    reinterpret_cast<void*>(&StandInNothing), reinterpret_cast<void*>(&StandInNothing),
+    reinterpret_cast<void*>(&StandInChange), reinterpret_cast<void*>(&StandInReady),
+};
+StandIn g_standIn = {g_standInVtable};
 
 bool g_hidden = false;
 void* g_hiddenWc = nullptr;     // the window controller hidden ...
@@ -85,6 +115,10 @@ void Hide()
         Log("[ui] interface not found in the sprite list - not hidden");
         return;
     }
+    // The interface's own layer, flags and area (+0x08..+0x27), so sprites made meanwhile are sorted
+    // against the stand-in as against the interface; nothing waiting.
+    std::memcpy(&g_standIn.user, static_cast<const uint8_t*>(sprite) + 8, sizeof(StandIn) - 8);
+    g_standIn.scheduled = 0;
     node->value = &g_standIn;
     g_hidden = true;
     g_hiddenWc = wc;

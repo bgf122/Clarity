@@ -60,7 +60,7 @@ Rect WindowFrame(void* window); // its frame on the screen (GUI units)
 void WindowMoveTo(void* window, float x, float y);
 bool WindowVisible(void* window);
 void WindowFront(void* window);
-void WindowSetShown(void* window, bool show); // Window::Show
+void WindowSetShown(void* window, bool show); // Window::Show, only if it changes (the GUI counts shows and hides)
 void* WindowRoot(void* window); // the window's root view (its WndBorder)
 // Whether window a is above window b on the screen (both in the window controller's list).
 bool Above(void* wc, void* a, void* b);
@@ -149,6 +149,11 @@ void MoveTo(Surface& s, float x, float y);
 void Show(Surface& s, bool show);
 // The canvas (the content's size) into the texture; with `part` (pixels), only that part.
 void Upload(Surface& s, const gfx::Canvas& c, const RECT* part = nullptr);
+
+// A painted texture on a view of someone else's window (no window of its own; Surface's window stays null,
+// its view is `view`): w x h pixels shown 1:1 at the view's top-left, k GUI units a pixel. The view owns it
+// (deleted with the view: Forget the Surface then, nothing to free). False if it couldn't be made.
+bool AttachPainted(Surface& s, void* view, int w, int h, float k);
 
 // --- implementation details used by the template ---
 

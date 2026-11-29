@@ -207,7 +207,13 @@ const char kDefaultIni[] =
     "AlienMap=0\n"
     "; 1 = every dungeon and mission map's rooms in that green (to try AlienMap anywhere)\n"
     "AlienMapTest=0\n"
-    "; 1 = log each scenery effect's id once (to find one to hide), and each map room-tile size\n"
+    "; Advanced mission terminal layout: 1 = the mission terminal's window gets a planet map with the offered missions on\n"
+    "; it, a list of them with their rewards, and the chosen reward (Choose... / Clear)\n"
+    "MissionMap=1\n"
+    "; The mission map's layer (saved when you press - / +; the zoom isn't saved); -1 = the most detailed\n"
+    "MissionMapLevel=-1\n"
+    "; 1 = log each scenery effect's id once (to find one to hide), each map room-tile size, and the\n"
+    "; mission map's missions and window\n"
     "Debug=0\n"
     "\n"
     "[Minimap]\n"
@@ -240,8 +246,10 @@ const char kDefaultIni[] =
     "HideEmpty=0\n"
     "; 1 = each slot shows its key\n"
     "ShowKeys=1\n"
-    "; 1 = the XP and alien XP bars along the bottom of the frame\n"
+    "; 1 = the XP bar across the top of the frame\n"
     "ShowXP=1\n"
+    "; 1 = the alien XP bar there too (under the XP bar, or alone)\n"
+    "ShowAlienXP=1\n"
     "; Where the frame is (saved when you drag it); -1 = bottom centre\n"
     "X=-1\n"
     "Y=-1\n"
@@ -524,6 +532,7 @@ void LoadConfig()
         e.hideShipSmoke = ReadFloat(p, L"Effects", L"HideShipSmoke", de.hideShipSmoke) != 0.0f;
         e.alienMap = ReadFloat(p, L"Effects", L"AlienMap", de.alienMap) != 0.0f;
         e.alienMapTest = ReadFloat(p, L"Effects", L"AlienMapTest", de.alienMapTest) != 0.0f;
+        e.missionMap = ReadFloat(p, L"Effects", L"MissionMap", de.missionMap) != 0.0f;
         wchar_t list[256];
         GetPrivateProfileStringW(L"Effects", L"Hide", L"", list, 256, p);
         e.hideCount = 0;
@@ -563,6 +572,7 @@ void LoadConfig()
         a.hideEmpty = ReadFloat(p, L"ActionBars", L"HideEmpty", da.hideEmpty) != 0.0f;
         a.showKeys = ReadFloat(p, L"ActionBars", L"ShowKeys", da.showKeys) != 0.0f;
         a.showXp = ReadFloat(p, L"ActionBars", L"ShowXP", da.showXp) != 0.0f;
+        a.showAlienXp = ReadFloat(p, L"ActionBars", L"ShowAlienXP", da.showAlienXp) != 0.0f;
         a.x = ReadFloat(p, L"ActionBars", L"X", da.x);
         a.y = ReadFloat(p, L"ActionBars", L"Y", da.y);
         a.debug = ReadFloat(p, L"ActionBars", L"Debug", da.debug) != 0.0f;

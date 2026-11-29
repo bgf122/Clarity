@@ -246,15 +246,16 @@ DockLayout LayoutDock(const Metrics& m, int rows, bool xpShown, bool alienShown)
 
     l.w = right + left;
 
-    // The XP bars on top: the XP bar flush against the inner panel's top, across all of it (the frame's
-    // corners and top step cut into it), the alien XP bar under it.
+    // The XP bars on top: the first one shown (the XP bar, or the alien XP bar alone) flush against the
+    // inner panel's top, across all of it (the frame's corners and top step cut into it); with both, the
+    // alien XP bar under the XP bar.
     const int inner = frame::Inner(m.scale);
     int y = m.inset + Px(2, m.scale);
-    if (xpShown) {
+    if (xpShown || alienShown) {
         y = inner;
-        l.xp = {inner, y, l.w - inner, y + m.xpTopH};
+        (xpShown ? l.xp : l.alien) = {inner, y, l.w - inner, y + m.xpTopH};
         y += m.xpTopH;
-        if (alienShown) {
+        if (xpShown && alienShown) {
             y += m.xpBetween;
             l.alien = {inner, y, l.w - inner, y + m.xpH};
             y += m.xpH;
@@ -338,10 +339,11 @@ void PaintKeys(Canvas& c, const Metrics& m, int x, int y, const Row& r, bool hid
 RECT XpArea(const Metrics& m, const DockLayout& l)
 {
     (void)m;
-    if (l.xp.right <= l.xp.left)
+    const bool xp = l.xp.right > l.xp.left, alien = l.alien.right > l.alien.left;
+    if (!xp && !alien)
         return {0, 0, 0, 0};
-    const RECT& last = l.alien.right > l.alien.left ? l.alien : l.xp;
-    return {0, 0, l.w, last.bottom + 3}; // the frame's top too: it's painted over the XP bar
+    const RECT& last = alien ? l.alien : l.xp; // with both, the alien XP bar is the lower one
+    return {0, 0, l.w, last.bottom + 3}; // the frame's top too: it's painted over the top bar
 }
 
 void PaintDock(Canvas& c, const Metrics& m, const DockLayout& l, const Dock& d)
@@ -351,9 +353,12 @@ void PaintDock(Canvas& c, const Metrics& m, const DockLayout& l, const Dock& d)
         PaintSlots(c, m, l.cellX[i], l.rowY[i], d.row[i], d.hideEmpty);
         PaintPage(c, m, l.page[i], d.row[i]);
     }
-    PaintXp(c, m, l.xp, d.xp, frame::TopStepDepth(m.scale));
-    PaintXp(c, m, l.alien, d.alien, 0.0f);
-    frame::PaintTopStep(c, m.scale); // the frame over the XP bar
+    // The frame's top step covers some of whichever bar is on top.
+    const float step = frame::TopStepDepth(m.scale);
+    const bool xpOnTop = l.xp.right > l.xp.left;
+    PaintXp(c, m, l.xp, d.xp, step);
+    PaintXp(c, m, l.alien, d.alien, xpOnTop ? 0.0f : step);
+    frame::PaintTopStep(c, m.scale); // the frame over the top bar
 }
 
 } // namespace prk::actionbars::paint

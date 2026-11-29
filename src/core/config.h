@@ -159,7 +159,8 @@ struct EffectsConfig {
     int hideCount = 0;
     bool alienMap = false;     // alien mission zones' map: rooms in green instead of black on black
     bool alienMapTest = false; // every dungeon map's rooms in that green (to try it outside alien zones)
-    bool debug = false; // log each scenery effect id once, and each map room-tile size
+    bool missionMap = true;    // a planet map in the mission terminal's window (src/features/missionmap)
+    bool debug = false; // log each scenery effect id once, each map room-tile size, the mission map's missions
 };
 
 // The round minimap ([Minimap]).
@@ -183,7 +184,8 @@ struct ActionBarsConfig {
     int docked = 2;          // the first shortcut bars in the frame (1-4)
     bool hideEmpty = false;  // empty slots show nothing (they still take a drop)
     bool showKeys = true;    // each slot's key, top right
-    bool showXp = true;      // the XP and alien XP bars along the frame's bottom
+    bool showXp = true;      // the XP bar across the frame's top
+    bool showAlienXp = true; // the alien XP bar there (under the XP bar, or alone)
     float x = -1.0f, y = -1.0f; // the frame's top-left (GUI units), saved when dragged; -1 = bottom centre
     bool debug = false;      // log the bars found and their slots' keys
 };

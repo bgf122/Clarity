@@ -274,7 +274,19 @@ const char kDefaultIni[] =
     "W=-1\n"
     "H=-1\n"
     "; 1 = log the nanos read\n"
-    "Debug=0\n";
+    "Debug=0\n"
+    "; The missing-buff alert: type /auras in chat to pick the nano lines to watch on you and on your target; the\n"
+    "; ones missing show near the middle of the screen. 1 = on\n"
+    "AlertEnable=1\n"
+    "; 1 = it can't be moved; 0 = shown with a sample, drag it to move it\n"
+    "AlertLocked=1\n"
+    "; Its size (0.5-2.5)\n"
+    "AlertSize=1\n"
+    "; Where it is (saved when you drag it); -1 = above the middle of the screen\n"
+    "AlertX=-1\n"
+    "AlertY=-1\n"
+    "; (The nano lines watched, set in the /auras window, and the alert's settings above are kept per character too:\n"
+    ";  Prefs/<account>/Char<id>/Clarity.ini, [Auras]. Logging in on a character brings its own back.)\n";
 
 // "Ctrl+Shift+U", "Alt+F12", "Ctrl+7": modifiers and one key; vk 0 if not understood.
 Hotkey ParseHotkey(const wchar_t* text)
@@ -591,6 +603,11 @@ void LoadConfig()
         b.w = ReadFloat(p, L"Buffs", L"W", db.w);
         b.h = ReadFloat(p, L"Buffs", L"H", db.h);
         b.debug = ReadFloat(p, L"Buffs", L"Debug", db.debug) != 0.0f;
+        b.alertEnable = ReadFloat(p, L"Buffs", L"AlertEnable", db.alertEnable) != 0.0f;
+        b.alertLocked = ReadFloat(p, L"Buffs", L"AlertLocked", db.alertLocked) != 0.0f;
+        b.alertSize = std::clamp(ReadFloat(p, L"Buffs", L"AlertSize", db.alertSize), 0.5f, 2.5f);
+        b.alertX = ReadFloat(p, L"Buffs", L"AlertX", db.alertX);
+        b.alertY = ReadFloat(p, L"Buffs", L"AlertY", db.alertY);
     }
 
     g_cur.store(next, std::memory_order_release);

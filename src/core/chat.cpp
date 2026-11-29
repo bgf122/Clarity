@@ -89,6 +89,21 @@ using PrintFn = void(__thiscall*)(void* node, const GameString* html, int colour
 using GroupPrintFn = void(__thiscall*)(void* node, void* group, int unknown, const GameString* sender,
                                        const GameString* text, int mode, int colour, int flags);
 
+using CommandFn = int(__thiscall*)(void* self, int context, const GameString* line);
+CommandFn g_commandOriginal = nullptr;
+CommandHandler g_commandHandlers[4] = {};
+int g_commandHandlerCount = 0;
+
+int __fastcall Hook_Command(void* self, void* /*edx*/, int context, const GameString* line)
+{
+    const std::string text = Read(line);
+    if (!text.empty() && text[0] == '/')
+        for (int i = 0; i < g_commandHandlerCount; ++i)
+            if (g_commandHandlers[i](text.c_str()))
+                return 1;
+    return g_commandOriginal(self, context, line);
+}
+
 SendFn g_send = nullptr;
 InstanceFn g_groups = nullptr; // the chat group controller's getter
 PrintFn g_printOriginal = nullptr;
@@ -164,8 +179,17 @@ bool Init()
     g_groups = reinterpret_cast<InstanceFn>(site + 5 + *reinterpret_cast<const int32_t*>(site + 1));
     ok = InstallHook("chat line printer", print, &Hook_Print, &g_printOriginal) &&
          InstallHook("chat group-message printer", groupPrint, &Hook_GroupPrint, &g_groupPrintOriginal);
+    // Optional: Clarity's slash commands.
+    if (uint8_t* command = FindUnique(SIG_CHAT_COMMAND, "chat command line"))
+        InstallHook("chat command line", command, &Hook_Command, &g_commandOriginal);
     Log("[chat] %s", ok ? "ready" : "unavailable");
     return ok;
+}
+
+void AddCommandHandler(CommandHandler handler)
+{
+    if (handler && g_commandHandlerCount < 4)
+        g_commandHandlers[g_commandHandlerCount++] = handler;
 }
 
 bool Say(const char* text)

@@ -12,7 +12,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace prk::settings {
 
@@ -124,6 +127,8 @@ struct Item {
 #define AI(field, lo, hi, fmt) false, nullptr, nullptr, nullptr, nullptr, lo, hi, fmt, 1, nullptr, -1, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, &ActionBarsConfig::field
 // Buffs page: the field goes last.
 #define FB(field) true, nullptr, nullptr, nullptr, nullptr, 0, 1, nullptr, 1, nullptr, -1, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, &BuffsConfig::field
+// (a heading before it)
+#define FBS(field, heading) true, nullptr, nullptr, nullptr, nullptr, 0, 1, nullptr, 1, heading, -1, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, &BuffsConfig::field
 #define FF(field, lo, hi, fmt, scale) false, nullptr, nullptr, nullptr, nullptr, lo, hi, fmt, scale, nullptr, -1, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &BuffsConfig::field
 
 const char* const kNpStyles[] = {"Classic", "Modern", nullptr};
@@ -217,6 +222,9 @@ const Item kItems[] = {
     {"CLR_BfLocked", L"Locked", "Locked", FB(locked)},
     {"CLR_BfOpacity", L"Opacity", "Opacity:", FF(opacity, 0.2, 1, "%.0f%%", 100)},
     {"CLR_BfRightToLeft", L"RightToLeft", "Fill From the Right", FB(rightToLeft)},
+    {"CLR_BfAlertEnable", L"AlertEnable", "Enabled", FBS(alertEnable, "Missing Buff Alert (type /auras)")},
+    {"CLR_BfAlertLocked", L"AlertLocked", "Locked", FB(alertLocked)},
+    {"CLR_BfAlertSize", L"AlertSize", "Size:", FF(alertSize, 0.5, 2.5, "%.0f%%", 100)},
 };
 constexpr int kItemCount = sizeof(kItems) / sizeof(kItems[0]);
 
@@ -786,8 +794,41 @@ bool Install()
     return patched > 0;
 }
 
+std::mutex g_requestLock;
+std::vector<std::pair<std::string, double>> g_requests; // SetOption's, for Flush
+
+ChangeListener g_listeners[4] = {};
+std::atomic<int> g_listenerCount{0};
+
+void AddChangeListener(ChangeListener listener)
+{
+    const int i = g_listenerCount.load();
+    if (listener && i < 4) {
+        g_listeners[i] = listener;
+        g_listenerCount.store(i + 1);
+    }
+}
+
+void SetOption(const char* var, double value)
+{
+    std::lock_guard<std::mutex> lock(g_requestLock);
+    g_requests.emplace_back(var, value);
+}
+
 void Flush()
 {
+    // Options set elsewhere (a window's menu): through their DValues, so the options window shows them and the
+    // observer queues them for Clarity.ini below.
+    std::vector<std::pair<std::string, double>> requests;
+    {
+        std::lock_guard<std::mutex> lock(g_requestLock);
+        requests.swap(g_requests);
+    }
+    for (const auto& [var, value] : requests)
+        for (const Item& item : kItems)
+            if (var == item.var)
+                SetValue(item.var, value, item.isBool, item.choices != nullptr);
+
     // Default chosen: each setting on the page back to its default through its DValue, so the window
     // shows it and the observer queues it for Clarity.ini below.
     for (int page = 0; page < kPageCount; ++page) {
@@ -843,6 +884,8 @@ void Flush()
         else
             swprintf_s(text, L"%.3g", v);
         WritePrivateProfileStringW(item.IniSection(), item.key, text, ConfigPath().c_str());
+        for (int l = 0; l < g_listenerCount.load(); ++l)
+            g_listeners[l](item.var, v);
         any = true;
     }
     if (any)

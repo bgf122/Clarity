@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Clarity VERSION 0.1.23 LANGUAGES C CXX)
+project(Clarity VERSION 0.1.24 LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Anarchy Online is 32-bit: configure with -A Win32")
@@ -31,6 +31,7 @@ add_library(clarity SHARED
     src/proxy/dinput.def
     src/core/chat.cpp
     src/core/config.cpp
+    src/core/dock.cpp
     src/core/frame_paint.cpp
     src/core/game.cpp
     src/core/gui.cpp
@@ -61,6 +62,8 @@ add_library(clarity SHARED
     src/features/missionmap/missionmap.cpp
     src/features/mishroll/mishroll.cpp
     src/features/mishroll/mr_paint.cpp
+    src/features/auras/au_paint.cpp
+    src/features/auras/auras.cpp
     ${CMAKE_BINARY_DIR}/generated/clarity.rc
 )
 set_target_properties(clarity PROPERTIES OUTPUT_NAME dinput)
@@ -86,6 +89,7 @@ add_executable(clarity_preview
     src/features/missionmap/mm_list.cpp
     src/features/missionmap/mm_marker.cpp
     src/features/mishroll/mr_paint.cpp
+    src/features/auras/au_paint.cpp
 )
 target_compile_definitions(clarity_preview PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 target_compile_options(clarity_preview PRIVATE /W4 /permissive- /utf-8)

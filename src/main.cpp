@@ -10,6 +10,7 @@
 #include "features/minimap/minimap.h"
 #include "features/missionmap/missionmap.h"
 #include "features/mishroll/mishroll.h"
+#include "features/auras/auras.h"
 #include "features/actionbars/actionbars.h"
 #include "features/buffs/buffs.h"
 #include "features/pfmap/pfmap.h"
@@ -71,7 +72,8 @@ DWORD WINAPI InitThread(void*)
         prk::actionbars::Install(); // (likewise: a click on the frame's page control isn't a click on the world)
         prk::buffs::Install();      // (likewise)
         prk::missionmap::Install(); // (likewise)
-        prk::mishroll::Install();   // (likewise: its test key)
+        prk::mishroll::Install();   // (likewise)
+        prk::auras::Install();      // (likewise: dragging the alert)
         prk::nameplates::Install();
         prk::hideui::Install();
         prk::effects::Install();

@@ -60,6 +60,11 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
   - Hover for the same text as the NCU window, counting down. Right-click a buff to cancel it, shift-click to open its description.
   - Unlocked, drag it to move it and drag its corner to resize it. The game's NCU button shows and hides it.
   - Settings: Enabled, Locked, Opacity and Fill From the Right.
+- **Missing buff alert** (on by default: Options > Clarity > Buffs): an icon pops up when a buff you want isn't running on you or on your target.
+  - Type `/auras` to pick the nano lines to watch, by school, on you (**Me**) and on your target (**Target**). Any nano of the line counts.
+  - Each watched buff has its own box: its icon with **You**, **Target** or **Both** under it, gently pulsing while it's missing.
+  - Unlocked (or untick **Lock Alert** in the `/auras` window's **i** menu), every watched buff's box shows so you can drag it into place.
+  - What you watch, where the boxes are, and Enabled, Locked and Size are kept per character, in the character's own prefs folder.
 
 - **Movable timer bars** (off by default: untick **Timer Bars Locked** in Options > Clarity > Frames): drag the game's timer bars (attack, nano, perk, item...) where you want them. While they're unlocked, a gold bar shows where they start, so there's always something to drag. Lock them again once they're placed.
 
@@ -99,7 +104,7 @@ Open **Options → Clarity** in game, or edit `Clarity.ini` while the game runs:
 - `[Effects]`: hiding the alien smoke, other scenery effects by id, the alien mission map's green rooms, and the advanced mission terminal layout;
 - `[Minimap]`: on/off, locked, shown, size, opacity, zoom, layer, the planet map's level, and where it is;
 - `[ActionBars]`: on/off, locked, how many bars sit in the frame, hiding empty slots, hotkeys, XP bars, and where the frame is;
-- `[Buffs]`: on/off, locked, shown, opacity, direction, and where the frame is and how big.
+- `[Buffs]`: on/off, locked, shown, opacity, direction, and where the frame is and how big; the missing buff alert: on/off, locked, size (each character keeps its own, with what it watches and where the boxes are, in `Prefs/<account>/Char<id>/Clarity.ini`).
 
 If something looks wrong, set `Debug=1` under `[FloatingText]` and include `Clarity.log` in your report.
 

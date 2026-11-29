@@ -2,6 +2,18 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.24
+
+### Missing Buff Alert (new)
+- **An icon pops up when a buff you want isn't running** on you or on your target, as WeakAuras does. On by default; set it up in Options > Clarity > Buffs.
+  - **Type `/auras`** to pick what to watch: the nano lines of the nanos you know, by school, each with a **Me** and a **Target** box.
+  - **Any nano of the line counts**, so a different level of the same buff, or Composite Attribute Boost for the General ... Buff lines, clears the alert.
+  - **Each buff has its own box**: its icon with **You**, **Target** or **Both** under it. A box gently pulses while its buff is missing.
+  - **Place each box yourself**: unlock the alert (Options > Clarity > Buffs, or **Lock Alert** in the `/auras` window's **i** menu) and every watched buff's box shows so you can drag it. Lock it again when you're done.
+  - **Size** sets how big the boxes are.
+  - **Per character:** what you watch, where the boxes are and the alert's settings are kept for each character, so each one has its own.
+- **The `/auras` window** is a normal game window: it remembers where you put it and its size, and you can resize it to show more lines.
+
 ## 0.1.23
 
 ### Advanced Mission Terminal Layout (new)

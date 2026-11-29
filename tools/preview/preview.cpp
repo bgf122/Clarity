@@ -11,6 +11,7 @@
 #include "../../src/features/missionmap/mm_list.h"
 #include "../../src/features/missionmap/mm_marker.h"
 #include "../../src/features/mishroll/mr_paint.h"
+#include "../../src/features/auras/au_paint.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -501,6 +502,84 @@ void RewardScene(const std::wstring& path)
         wprintf(L"%ls\n", path.c_str());
 }
 
+// The missing-buff alert: the /auras picker (Medical, some lines watched) and the alert at 100% and 150% (three
+// missing lines, two on you and one on the target), plus the unlocked sample; stand-in icons.
+void AurasScene(const std::wstring& path)
+{
+    namespace au = prk::auras::paint;
+    au::EnsureFonts();
+    const std::wstring schools[au::kSchools] = {L"Combat", L"Medical", L"Protection", L"Psi", L"Space"};
+    std::vector<au::PickRow> rows = {
+        {L"General Agility Buff", true, false},   {L"General Intelligence Buff", true, false}, {L"General Psychic Buff", true, true},
+        {L"General Sense Buff", false, false},    {L"General Stamina Buff", true, true},       {L"General Strength Buff", true, true},
+        {L"Heal over time", false, false},        {L"Doctor Health Buff", false, true},        {L"Team Heal", false, false},
+        {L"First Aid and Treatment Buff", true, false}, {L"Nano Delta Buff", false, false},    {L"Max Health Buff", true, true},
+        {L"Health Regeneration", false, false},   {L"Something extra to scroll", false, false},
+    };
+    const int pad = 16, ph = au::PickerHeight();
+    const au::AlertMetrics m1 = au::AlertMetricsFor(1.0f), m15 = au::AlertMetricsFor(1.5f);
+    // Boxes: missing on you, on the target, on both; and one being placed (unlocked).
+    struct Shown {
+        const wchar_t* label;
+        uint32_t rgb;
+        bool place;
+    };
+    const Shown shown[4] = {{L"You", 0xFFC83C, false}, {L"Target", 0xE0503C, false}, {L"Both", 0xF08C3C, false}, {L"You", 0x2FB8A8, true}};
+    const int rowW1 = 4 * m1.cellW + 3 * m1.gap * 2, rowW15 = 4 * m15.cellW + 3 * m15.gap * 2;
+    Canvas c;
+    c.Reset(pad * 3 + au::kPickW + std::max(rowW1, rowW15), pad * 2 + std::max(ph, m1.cellH + m15.cellH + pad));
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x2A3A30, 1.0f); // the world behind
+    Canvas picker;
+    picker.Reset(au::kPickW, ph);
+    au::PaintPicker(picker, schools, 2, rows, 0, L"No nanos of this school learned");
+    c.Paste(picker, pad, pad);
+    for (int i = 0; i < au::kVisibleRows; ++i) {
+        const RECT r = au::PickIconRect(i);
+        FakeIcon(c, pad + r.left, pad + r.top, au::kRowIcon, kIconRgb[i % 10]);
+    }
+    const int ax = pad * 2 + au::kPickW;
+    int y = pad;
+    for (const auto* mm : {&m1, &m15}) {
+        for (int i = 0; i < 4; ++i) {
+            Canvas box;
+            box.Reset(mm->cellW, mm->cellH);
+            au::PaintCard(box, *mm, shown[i].label, shown[i].rgb, shown[i].place);
+            const int bx = ax + i * (mm->cellW + 2 * mm->gap);
+            c.Paste(box, bx, y);
+            const RECT r = au::AlertIconRect(*mm);
+            FakeIcon(c, bx + r.left, y + r.top, r.right - r.left, kIconRgb[(i + 3) % 10]);
+        }
+        y += mm->cellH + pad;
+    }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+
+    // The picker resized by the player: wider, and short (a part row left over at the bottom).
+    const int rw = 560, rh = au::PickerHeight(5) + 12;
+    au::SetPickerSize(rw, rh);
+    Canvas resized;
+    resized.Reset(rw + 2 * pad, rh + 2 * pad);
+    for (int yy = 0; yy < resized.h; ++yy)
+        for (int x = 0; x < resized.w; ++x)
+            resized.Blend(x, yy, 0x2A3A30, 1.0f);
+    Canvas shortPicker;
+    shortPicker.Reset(rw, rh);
+    au::PaintPicker(shortPicker, schools, 2, rows, 3, L"No nanos of this school learned");
+    resized.Paste(shortPicker, pad, pad);
+    for (int i = 0; i < au::VisibleRows(); ++i) {
+        const RECT r = au::PickIconRect(i);
+        FakeIcon(resized, pad + r.left, pad + r.top, au::kRowIcon, kIconRgb[(i + 3) % 10]);
+    }
+    au::SetPickerSize(au::kPickW, ph);
+    const std::wstring resizedPath = path.substr(0, path.size() - 4) + L"_resized.png";
+    if (SavePng(resized, resizedPath))
+        wprintf(L"%ls\n", resizedPath.c_str());
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -518,6 +597,7 @@ int wmain(int argc, wchar_t** argv)
     MissionListScene(dir + L"\\missionmap_list.png", 200);
     MissionListScene(dir + L"\\missionmap_list_wide.png", 260);
     RewardScene(dir + L"\\mission_reward.png");
+    AurasScene(dir + L"\\auras.png");
     Scene(dir + L"\\actionbars.png", 1.0f, false);
     Scene(dir + L"\\actionbars_hide_empty.png", 1.0f, true);
     Scene(dir + L"\\actionbars_large.png", 1.5f, false);

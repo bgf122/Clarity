@@ -201,6 +201,11 @@ struct BuffsConfig {
     float x = -1.0f, y = -1.0f; // top-left (GUI units), saved when dragged; -1 = the upper middle of the screen
     float w = -1.0f, h = -1.0f; // size (pixels), saved when resized; -1 = 10 icons wide, 3 rows
     bool debug = false;
+    // The missing-buff alert (/auras picks the nano lines to watch): watched lines not running on you / your target.
+    bool alertEnable = true;
+    bool alertLocked = true;      // unlocked: shown with a sample, drag to move it
+    float alertSize = 1.0f;       // 0.5-2.5
+    float alertX = -1.0f, alertY = -1.0f; // its centre-top (GUI units), saved when dragged; -1 = above the middle
 };
 
 struct Config {

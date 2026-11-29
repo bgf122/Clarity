@@ -1,0 +1,47 @@
+#pragma once
+
+// A real game window of Clarity's own, as the game makes its own windows: a DockableView_c (identity, the tab's
+// title) put in a dock area of its own name. The dock area is the window - its frame, title bar, pin (fade) and close
+// button - and the game saves it per character (Prefs/<account>/Char<id>/DockAreas/<name>.xml) and opens it where it
+// was left. The game deletes the view when its window is closed: an ObjectMonitor_c (a weak pointer, as the game's own
+// modules keep their views) says when, through its own count (+0x10) - never IsObjectMonitored(object), which reads
+// the object (freed by then: pressing the X crashed the game).
+//
+// The view is laid out by a VLayoutNode: add its content with AddChild (the game's text fields, buttons, LayoutSpacers
+// Clarity paints with gui::AttachPainted). Game thread only.
+#include <cstdint>
+
+namespace prk::dock {
+
+bool Init(const char* who); // logs what's missing under `who`
+
+struct Window {
+    void* view = nullptr;    // the DockableView_c, while it's there
+    void* monitor = nullptr; // its ObjectMonitor_c (made once, kept)
+};
+
+// Makes the view (not shown yet): add the content, then Open.
+void* MakeView(Window& w, const char* identity, const char* title);
+// Puts the view in its dock area (made, and placed in the middle, the first time) and watches it.
+bool Open(Window& w, const char* dockName);
+// The view is still there (false, and forgotten, once the game deleted it with its window).
+bool Alive(Window& w);
+void* GameWindow(Window& w); // the window it's in (null if none)
+void Front(Window& w);       // shown and in front
+void Close(Window& w);       // as its close button (the game deletes it)
+
+// A tick entry in the window's "i" menu (its title bar's icon), after the game's own (Autofade, Close): shown ticked
+// when get() is true; choosing it calls set(!get()). Up to four. The game builds that menu each time it opens
+// (WndBorder::SlotIconMenuOpening) and deletes its entries when it closes (SlotIconMenuClosed): Clarity adds its
+// entry after the game's and deletes it before them; a choice is seen in PopupMenu_c::ActivateHighlightedItem.
+void AddMenuToggle(Window& w, const char* label, bool (*get)(), void (*set)(bool));
+
+// Building the content.
+void AddChild(void* parent, void* child); // View's virtual AddChild(View*, bool)
+void* MakeSpacer(const char* name, float w, float h); // a LayoutSpacer of that size (GUI units), to paint on
+// A LayoutSpacer the window can be resized within (GUI units): it takes the room the player gives the window.
+void* MakeSpacer(const char* name, float minW, float minH, float maxW, float maxH);
+void* MakeRow();    // a plain View laid out by an HLayoutNode
+void* MakeColumn(); // a plain View laid out by a VLayoutNode
+
+} // namespace prk::dock

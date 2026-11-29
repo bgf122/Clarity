@@ -17,4 +17,9 @@ bool Say(const char* text);
 using Listener = bool (*)(const char* text, const char* group, const char* sender);
 void SetListener(Listener listener);
 
+// A slash command typed in a chat window ("/auras", as typed): true = Clarity's (the game doesn't see it). Each
+// handler is asked in turn, before the game looks the command up.
+using CommandHandler = bool (*)(const char* line);
+void AddCommandHandler(CommandHandler handler);
+
 } // namespace prk::chat

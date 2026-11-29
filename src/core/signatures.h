@@ -96,6 +96,11 @@
 // Client VA 0x1009B4CF.
 #define SIG_CHAT_GROUP_PRINT "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 81 EC 04 03"
 
+// GUI.dll: the chat window's command line, __thiscall(CommandInterpreter*, context, const std::string* line), ret 8:
+// a line starting with '/' is looked up among the registered commands (else the game prints its "unknown command"
+// text, LDB 0x2711) and run; returns 1 when the line was a command. Client VA 0x100A39E5.
+#define SIG_CHAT_COMMAND "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 81 EC 84 00 00 00 53 56 33"
+
 // GUI.dll: DockableView_c's constructor, __thiscall(View* self, const Rect*, const String* identity, const String* title,
 // unsigned resizeMask, unsigned flags), ret 0x14: a View with the identity at +0x130, the title (its tab's) at +0x168,
 // the dock area's name at +0x184. The game's windows are these (MissionSelectionView_c: "missionselection_window",

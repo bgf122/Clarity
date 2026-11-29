@@ -8,10 +8,9 @@
 
 #include "../../core/chat.h"
 #include "../../core/config.h"
+#include "../../core/dock.h"
 #include "../../core/game.h"
-#include "../../core/hooks.h"
 #include "../../core/log.h"
-#include "../../core/signatures.h"
 #include "../../core/n3.h"
 #include "../../core/wndproc.h"
 
@@ -75,20 +74,6 @@ std::string Read(const GameString* g)
 using CrtNewFn = void*(__cdecl*)(size_t);
 using StringCtorFn = void*(__thiscall*)(void* self, const char* s);
 using StringDtorFn = void(__thiscall*)(void* self);
-using DockViewCtorFn = void*(__thiscall*)(void* self, const gui::Rect* frame, const void* identity, const void* title, unsigned resizeMask,
-                                          unsigned flags);
-using DockFn = void(__thiscall*)(void* view, const void* config, const GameString* dockName, bool place);
-using WindowFn = void(__thiscall*)(void* window);
-using MonitorCtorFn = void*(__thiscall*)(void* self);
-using MonitorObjectFn = void(__thiscall*)(void* self, void* object);
-using MessageCtorFn = void*(__thiscall*)(void* self, int);
-using MessageDtorFn = void(__thiscall*)(void* self);
-using ParentFn = void*(__thiscall*)(const void* view);
-using ViewCtorFn = void*(__thiscall*)(void* self, const gui::Rect* frame, const void* name, unsigned resizeMask, unsigned flags);
-using SetNodeFn = void(__thiscall*)(void* self, void* node);
-using NodeCtorFn = void*(__thiscall*)(void* self);
-using AddChildFn = void(__thiscall*)(void* self, void* child, bool);
-using SpacerCtorFn = void*(__thiscall*)(void* self, const GameString* name, float weight, const gui::Point* min, const gui::Point* max);
 using InputCtorFn = void*(__thiscall*)(void* self, const gui::Rect* frame, int labelPos, const GameString* label, const GameString* text,
                                        unsigned, unsigned, int font);
 using GetTextFn = const GameString*(__thiscall*)(const void* self);
@@ -97,31 +82,17 @@ using GetViewFn = void*(__thiscall*)(void* self);
 using RendererSizeFn = void(__thiscall*)(void* renderer, const gui::Point* size);
 using ButtonCtorFn = void*(__thiscall*)(void* self, const gui::Rect* frame, const char* name, const void* label, int gfx, unsigned,
                                         unsigned, unsigned, unsigned);
-using PreferredFn = gui::Point*(__thiscall*)(const void* self, gui::Point* ret, bool max);
 using FocusFn = void(__thiscall*)(void* self, bool focus);
 
 CrtNewFn CrtNew;
 StringCtorFn StringCtor;
 StringDtorFn StringDtor;
-DockViewCtorFn DockViewCtor; // DockableView_c's constructor (signature)
-DockFn Dock;                 // DockableView_c's dock (signature)
-WindowFn WindowClose;
-MonitorCtorFn MonitorCtor;
-MonitorObjectFn MonitorObject;
-MessageCtorFn MessageCtor;
-MessageDtorFn MessageDtor;
-ParentFn ParentOf;
-ViewCtorFn ViewCtor;
-SetNodeFn SetLayoutNode;
-NodeCtorFn VLayoutCtor, HLayoutCtor;
-SpacerCtorFn SpacerCtor;
 InputCtorFn InputCtor;
 GetTextFn InputGetText;
 SetTextFn InputSetText;
 GetViewFn InputTextView;
 RendererSizeFn RendererMinSize, RendererMaxSize;
 ButtonCtorFn ButtonCtor;
-PreferredFn PreferredSize;
 FocusFn MakeFocus;
 
 template <typename T>
@@ -134,11 +105,8 @@ bool Resolve(T& fn, const char* module, const char* name)
     return fn != nullptr;
 }
 
-constexpr size_t kAlloc = 0x200;        // Window, View, LayoutSpacer (0x138)
-constexpr size_t kNodeAlloc = 0x40;     // a LayoutNode (0x2C)
 constexpr size_t kInputAlloc = 0x200;   // TextInputView_c (0x150)
 constexpr size_t kButtonAlloc = 0x300;  // Button_c (0x230)
-constexpr int kAddChildSlot = 0xA0 / 4; // View's virtual AddChild(View*, bool)
 constexpr int kTextRenderer = 0x1C8;    // TextView_c: its TextRenderer_c
 constexpr int kLabelPos = 2, kInputFont = 5;
 
@@ -149,45 +117,6 @@ struct UtilsString { // Utils.dll String, built and freed by its own functions
     UtilsString(const UtilsString&) = delete;
     UtilsString& operator=(const UtilsString&) = delete;
 };
-
-void AddChild(void* parent, void* child)
-{
-    void** vt = *static_cast<void***>(parent);
-    reinterpret_cast<AddChildFn>(vt[kAddChildSlot])(parent, child, false);
-}
-
-void* NewView(unsigned flags = 0)
-{
-    void* v = CrtNew(kAlloc);
-    if (!v)
-        return nullptr;
-    std::memset(v, 0, kAlloc);
-    UtilsString name("");
-    const gui::Rect zero{0.0f, 0.0f, 0.0f, 0.0f};
-    ViewCtor(v, &zero, name.buf, 5, flags);
-    return v;
-}
-
-void* NewLayout(NodeCtorFn ctor)
-{
-    void* n = CrtNew(kNodeAlloc);
-    if (!n)
-        return nullptr;
-    std::memset(n, 0, kNodeAlloc);
-    return ctor(n);
-}
-
-void* NewSpacer(const char* name, float w, float h)
-{
-    void* s = CrtNew(kAlloc);
-    if (!s)
-        return nullptr;
-    std::memset(s, 0, kAlloc);
-    const GameString n = View(name);
-    const gui::Point size{w, h};
-    SpacerCtor(s, &n, 0.0f, &size, &size);
-    return s;
-}
 
 void* NewInput(float width)
 {
@@ -450,17 +379,12 @@ bool SayCommand(const std::string& command)
 constexpr int kLineW = 380, kLineH = 22, kIdLabelW = 60, kQlLabelW = 34; // pixels
 constexpr float kIdInputW = 80.0f, kQlInputW = 40.0f, kChooseW = 110.0f, kChooseH = 20.0f, kGap = 10.0f; // GUI units
 
-// The window is the game's own kind: a DockableView_c (identity "clarity_mission_reward", tab "Mission Reward") put
-// in a dock area of its own name - the dock area is the window (frame, pin / fade, close), saved by the game per
-// character (DockAreas/ClarityMissionReward.xml) and opened where it was left. The game deletes the view when its
-// window is closed: an ObjectMonitor_c (a weak pointer, as the game's own modules keep their views) says when.
+// The window is a real game window (core/dock): a DockableView_c (identity "clarity_mission_reward", tab "Mission
+// Reward") in a dock area of its own name, saved by the game per character (DockAreas/ClarityMissionReward.xml).
 constexpr char kIdentity[] = "clarity_mission_reward", kDockName[] = "ClarityMissionReward", kTitle[] = "Mission Reward";
-constexpr size_t kDockViewAlloc = 0x400; // DockableView_c: 0x19C
-constexpr size_t kMonitorAlloc = 0x40, kMessageAlloc = 0x80;
 
 struct Popup {
-    void* view = nullptr; // the DockableView_c: the content, laid out by a VLayoutNode
-    void* monitor = nullptr; // ObjectMonitor_c on it (kept: one is made once)
+    dock::Window win; // the DockableView_c: the content, laid out by a VLayoutNode
     void* idLabel = nullptr;
     void* id = nullptr;
     void* qlLabel = nullptr;
@@ -479,69 +403,33 @@ struct Popup {
     uint32_t replySeen = 0;
 };
 Popup g_popup;
-void* g_monitor = nullptr; // the ObjectMonitor_c (made once, reused)
 
 void ForgetPopup()
 {
     for (gui::Surface* s : {&g_popup.idLabelSurf, &g_popup.qlLabelSurf, &g_popup.itemSurf, &g_popup.statusSurf})
         gui::Forget(*s);
+    void* monitor = g_popup.win.monitor; // (kept: made once)
     g_popup = Popup{};
+    g_popup.win.monitor = monitor;
 }
 
-// How many objects the monitor holds: its std::list<BaseObject_c*> at +0x0C (size +0x10), emptied by the object's
-// destructor. (Not IsObjectMonitored(object): that looks in the object's own record, +4 - freed once it's deleted,
-// and pressing the window's X crashed the game.)
-constexpr int kMonitorCount = 0x10;
-
-uint32_t MonitorCount(const void* monitor)
-{
-    return monitor ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(monitor) + kMonitorCount) : 0;
-}
-
-// The view still there (the monitor forgets it when the game deletes it, with its window; it watches nothing else).
+// The view still there (gone once the game deleted it with its window).
 bool PopupAlive(void* /*wc*/)
 {
-    if (!g_popup.view)
+    if (!g_popup.win.view)
         return false;
-    if (MonitorCount(g_monitor) == 0) {
+    if (!dock::Alive(g_popup.win)) {
         if (Debug())
             Log("[mishroll] reward window gone (closed)");
-        ForgetPopup(); // deleted with its window
+        ForgetPopup();
         return false;
     }
     return true;
 }
 
-// The window the view is in: the one whose root view is its top ancestor (null if none).
 void* PopupWindow()
 {
-    void* wc = gui::WindowController();
-    if (!wc || !PopupAlive(wc))
-        return nullptr;
-    void* top = g_popup.view;
-    for (int i = 0; i < 64; ++i) {
-        void* p = ParentOf(top);
-        if (!p)
-            break;
-        top = p;
-    }
-    void* found = nullptr;
-    gui::ForEachWindow(wc, [&](void* w) {
-        if (!found && gui::WindowRoot(w) == top)
-            found = w;
-    });
-    if (!found) // (a window's root view sits under the window controller's root: one more step up)
-        gui::ForEachWindow(wc, [&](void* w) {
-            void* root = gui::WindowRoot(w);
-            if (found || !root)
-                return;
-            for (void* p = g_popup.view; p; p = ParentOf(p))
-                if (p == root) {
-                    found = w;
-                    return;
-                }
-        });
-    return found;
+    return PopupAlive(nullptr) ? dock::GameWindow(g_popup.win) : nullptr;
 }
 
 void YourLevels(int* minQl, int* maxQl)
@@ -555,57 +443,32 @@ bool MakePopup()
     gui::Point screen{};
     HWND hwnd = game::GameWindow();
     const float k = hwnd ? gui::GuiPerPx(hwnd, &screen) : 1.0f;
-    void* view = CrtNew(kDockViewAlloc);
-    void* viewNode = NewLayout(VLayoutCtor);
-    void* row = NewView();
-    void* rowNode = NewLayout(HLayoutCtor);
-    if (!view || !viewNode || !row || !rowNode)
-        return false;
-    std::memset(view, 0, kDockViewAlloc);
-    {
-        UtilsString identity(kIdentity), title(kTitle);
-        const gui::Rect zero{0.0f, 0.0f, 0.0f, 0.0f};
-        DockViewCtor(view, &zero, identity.buf, title.buf, 5, 0); // as the game's own windows' views
-    }
-    SetLayoutNode(view, viewNode);
-    SetLayoutNode(row, rowNode);
     Popup p;
-    p.view = view;
+    p.win.monitor = g_popup.win.monitor;
+    void* view = dock::MakeView(p.win, kIdentity, kTitle);
+    void* row = dock::MakeRow();
+    if (!view || !row)
+        return false;
     p.k = k;
-    p.idLabel = NewSpacer("clarity_reward_id_label", kIdLabelW * k, kLineH * k);
+    p.idLabel = dock::MakeSpacer("clarity_reward_id_label", kIdLabelW * k, kLineH * k);
     p.id = NewInput(kIdInputW);
-    void* gap1 = NewSpacer("clarity_reward_gap", kGap, kLineH * k);
-    p.qlLabel = NewSpacer("clarity_reward_ql_label", kQlLabelW * k, kLineH * k);
+    void* gap1 = dock::MakeSpacer("clarity_reward_gap", kGap, kLineH * k);
+    p.qlLabel = dock::MakeSpacer("clarity_reward_ql_label", kQlLabelW * k, kLineH * k);
     p.ql = NewInput(kQlInputW);
-    void* gap2 = NewSpacer("clarity_reward_gap", kGap, kLineH * k);
+    void* gap2 = dock::MakeSpacer("clarity_reward_gap", kGap, kLineH * k);
     p.choose = NewButton("Choose reward", kChooseW, kChooseH);
-    p.item = NewSpacer("clarity_reward_item", kLineW * k, kLineH * k);
-    p.status = NewSpacer("clarity_reward_status", kLineW * k, kLineH * k);
+    p.item = dock::MakeSpacer("clarity_reward_item", kLineW * k, kLineH * k);
+    p.status = dock::MakeSpacer("clarity_reward_status", kLineW * k, kLineH * k);
     if (!p.idLabel || !p.id || !gap1 || !p.qlLabel || !p.ql || !gap2 || !p.choose || !p.item || !p.status)
         return false;
     for (void* v : {p.idLabel, p.id, gap1, p.qlLabel, p.ql, gap2, p.choose})
-        AddChild(row, v);
-    AddChild(view, row);
-    AddChild(view, p.item);
-    AddChild(view, p.status);
-
-    // Watched: the game deletes it when its window is closed.
-    if (!g_monitor) {
-        g_monitor = CrtNew(kMonitorAlloc);
-        if (!g_monitor)
-            return false;
-        std::memset(g_monitor, 0, kMonitorAlloc);
-        MonitorCtor(g_monitor);
-    }
-    MonitorObject(g_monitor, static_cast<uint8_t*>(view) + 8); // its BaseObject_c part
-
-    // Into its own dock area (a new one is placed in the middle; a saved one where it was left).
-    alignas(8) uint8_t config[kMessageAlloc] = {};
-    MessageCtor(config, 0);
-    const GameString dockName = View(kDockName);
-    Dock(view, config, &dockName, true);
-    MessageDtor(config);
-
+        dock::AddChild(row, v);
+    dock::AddChild(view, row);
+    dock::AddChild(view, p.item);
+    dock::AddChild(view, p.status);
+    // Into its own dock area (a new one is placed in the middle; a saved one where it was left), watched.
+    if (!dock::Open(p.win, kDockName))
+        return false;
     g_popup = std::move(p);
     g_popup.replySeen = g_replyVersion; // older answers aren't this window's
     if (MakeFocus)
@@ -821,12 +684,8 @@ void MissionWindowOpened()
 
 void OpenPicker()
 {
-    void* wc = gui::WindowController();
-    if (PopupAlive(wc)) { // already open: to the front
-        if (void* window = PopupWindow()) {
-            gui::WindowSetShown(window, true);
-            gui::WindowFront(window);
-        }
+    if (PopupAlive(nullptr)) { // already open: to the front
+        dock::Front(g_popup.win);
         if (MakeFocus)
             MakeFocus(g_popup.id, true);
         return;
@@ -837,10 +696,10 @@ void OpenPicker()
 
 void ClosePicker()
 {
-    if (void* window = PopupWindow()) {
+    if (PopupAlive(nullptr)) {
         if (Debug())
             Log("[mishroll] reward window closed with the mission window");
-        WindowClose(window); // as its own close button (the game deletes it and the view)
+        dock::Close(g_popup.win); // as its own close button (the game deletes it and the view)
     }
 }
 
@@ -859,21 +718,7 @@ bool Install()
     ok &= Resolve(CrtNew, "msvcr100.dll", "??2@YAPAXI@Z");
     ok &= Resolve(StringCtor, "Utils.dll", "??0String@@QAE@PBD@Z");
     ok &= Resolve(StringDtor, "Utils.dll", "??1String@@QAE@XZ");
-    DockViewCtor = reinterpret_cast<DockViewCtorFn>(FindUnique(SIG_DOCKABLE_VIEW_CTOR, "DockableView_c constructor"));
-    Dock = reinterpret_cast<DockFn>(FindUnique(SIG_DOCKABLE_VIEW_DOCK, "DockableView_c dock"));
-    ok &= DockViewCtor && Dock;
-    ok &= Resolve(WindowClose, gui, "?Close@Window@@QAEXXZ");
-    ok &= Resolve(ParentOf, gui, "?GetParent@View@@QBEPAV1@XZ");
-    ok &= Resolve(MonitorCtor, "Utils.dll", "??0ObjectMonitor_c@@QAE@XZ");
-    ok &= Resolve(MonitorObject, "Utils.dll", "?MonitorObject@ObjectMonitor_c@@QAEXPAVBaseObject_c@@@Z");
-    ok &= Resolve(MessageCtor, "Utils.dll", "??0Message@@QAE@H@Z");
-    ok &= Resolve(MessageDtor, "Utils.dll", "??1Message@@UAE@XZ");
-    ok &= Resolve(ViewCtor, gui, "??0View@@QAE@ABVRect@@ABVString@@II@Z");
-    ok &= Resolve(SetLayoutNode, gui, "?SetLayoutNode@View@@QAEXPAVLayoutNode@@@Z");
-    ok &= Resolve(VLayoutCtor, gui, "??0VLayoutNode@@QAE@XZ");
-    ok &= Resolve(HLayoutCtor, gui, "??0HLayoutNode@@QAE@XZ");
-    ok &= Resolve(SpacerCtor, gui,
-                  "??0LayoutSpacer@@QAE@ABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@MABVPoint@@1@Z");
+    ok &= dock::Init("mishroll");
     ok &= Resolve(InputCtor, gui,
                   "??0TextInputView_c@@QAE@ABVRect@@W4LabelPosition_e@0@ABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@2IIW4FontID_e@@@Z");
     ok &= Resolve(InputGetText, gui, "?GetText@TextInputView_c@@QBEABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@XZ");
@@ -882,7 +727,6 @@ bool Install()
     ok &= Resolve(RendererMinSize, gui, "?SetMinPreferredSize@TextRenderer_c@@QAEXABVPoint@@@Z");
     ok &= Resolve(RendererMaxSize, gui, "?SetMaxPreferredSize@TextRenderer_c@@QAEXABVPoint@@@Z");
     ok &= Resolve(ButtonCtor, gui, "??0Button_c@@QAE@ABVRect@@PBDABVString@@HIIII@Z");
-    ok &= Resolve(PreferredSize, gui, "?GetPreferredSize@View@@UBE?AVPoint@@_N@Z");
     Resolve(MakeFocus, gui, "?MakeFocus@View@@UAEX_N@Z");
     if (!ok) {
         Log("[mishroll] disabled");

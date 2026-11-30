@@ -511,8 +511,8 @@ void AurasScene(const std::wstring& path)
     const std::wstring schools[au::kSchools] = {L"Combat", L"Medical", L"Protection", L"Psi", L"Space"};
     std::vector<au::PickRow> rows = {
         {L"General Agility Buff", true, false},   {L"General Intelligence Buff", true, false}, {L"General Psychic Buff", true, true},
-        {L"General Sense Buff", false, false},    {L"General Stamina Buff", true, true},       {L"General Strength Buff", true, true},
-        {L"Heal over time", false, false},        {L"Doctor Health Buff", false, true},        {L"Team Heal", false, false},
+        {L"General Sense Buff", false, false},    {L"General Stamina Buff", true, true, true},       {L"General Strength Buff", true, true},
+        {L"Heal over time", false, false},        {L"Doctor Health Buff", false, true, true},        {L"Team Heal", false, false},
         {L"First Aid and Treatment Buff", true, false}, {L"Nano Delta Buff", false, false},    {L"Max Health Buff", true, true},
         {L"Health Regeneration", false, false},   {L"Something extra to scroll", false, false},
     };

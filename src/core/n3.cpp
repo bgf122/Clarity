@@ -37,6 +37,8 @@ using GetAttackingFn = bool(__thiscall*)(void* self, game::Identity& out);
 using CurrentTargetFn = game::Identity*(__thiscall*)(void* self, game::Identity* ret);
 using TargetTargetFn = game::Identity*(__thiscall*)(void* self, game::Identity* ret, game::Identity& target);
 TargetTargetFn g_targetTarget;
+using VicinityListFn = void(__thiscall*)(const void* playfield, void* vector, const game::Vec3& pos, float radius, uint32_t type);
+VicinityListFn g_vicinityList;
 GetPosFn g_getPos;
 GetAttackingFn g_getAttacking;
 InstanceFn g_inputConfig;
@@ -91,6 +93,8 @@ bool Init()
     Resolve(g_inputConfig, "GUI.dll", "?GetInstance@InputConfig_t@@SAPAV1@XZ");
     Resolve(g_currentTarget, "GUI.dll", "?GetCurrentTarget@InputConfig_t@@QBE?AVIdentity_t@@XZ");
     Resolve(g_targetTarget, "Interfaces.dll", "?N3Msg_GetTargetTarget@N3InterfaceModule_t@@QAE?AVIdentity_t@@AAV2@@Z");
+    Resolve(g_vicinityList, "N3.dll",
+            "?GetVicinityDynelList@n3Playfield_t@@QBEXAAV?$vector@PAVn3Dynel_t@@V?$allocator@PAVn3Dynel_t@@@std@@@std@@ABVVector3_t@@MW4TypeID_e@@@Z");
     return ok;
 }
 
@@ -158,6 +162,47 @@ bool FightTarget(game::Identity* out)
         return false;
     *out = id;
     return true;
+}
+
+namespace {
+
+constexpr uint32_t kTypeCharacter = 50000;
+constexpr uintptr_t kCharFight = 0x1D4, kFightState = 0x44, kFightTarget = 0x4C;
+constexpr int kNotFighting = 1;
+
+// A character's fight block, if it's fighting (else null).
+const uint8_t* Fighting(const void* character)
+{
+    const uint8_t* fight = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(character) + kCharFight);
+    return fight && *reinterpret_cast<const int*>(fight + kFightState) != kNotFighting ? fight : nullptr;
+}
+
+} // namespace
+
+bool InCombat(const game::Identity& who, float range)
+{
+    void* me = who.type == kTypeCharacter && who.instance ? game::DynelById(who) : nullptr;
+    if (!me)
+        return false;
+    if (Fighting(me))
+        return true;
+    void* m = Module();
+    const void* playfield = game::CurrentPlayfield();
+    game::Vec3 pos{};
+    if (!m || !playfield || !g_vicinityList || !g_getPos || !g_getPos(m, who, pos))
+        return false;
+    struct { void** first; void** last; void** end; } list{}; // VS2010 std::vector<n3Dynel_t*> (msvcr100's memory)
+    g_vicinityList(playfield, &list, pos, range, kTypeCharacter);
+    bool attacked = false;
+    for (void** p = list.first; p && p != list.last && !attacked; ++p)
+        if (*p && *p != me)
+            if (const uint8_t* fight = Fighting(*p)) {
+                const auto* target = reinterpret_cast<const game::Identity*>(fight + kFightTarget);
+                attacked = target->type == who.type && target->instance == who.instance;
+            }
+    if (list.first && g_crtDelete)
+        g_crtDelete(list.first);
+    return attacked;
 }
 
 bool SelectedTarget(game::Identity* out)

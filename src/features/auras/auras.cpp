@@ -224,7 +224,7 @@ void ReadLines()
         Log("[auras] %zu nanos learned: %zu nano lines", count, g_lines.size());
 }
 
-// --- what's watched (per character: Prefs/<account>/Char<id>/Clarity.ini, [Auras] Me / Target) ----------------
+// --- what's watched (per character: Prefs/<account>/Char<id>/Clarity.ini, [Auras] Me / Target / Combat) -------
 
 // The character's prefs folder, as the game makes it (Preferences_t::GetCharacterPath, GUI 0x101245F9: "%s%s/%s%u" of
 // AnarchyPath_t::GetPrefsPath(), Client_t::s_cPlayerName - the account - "Char" and the CharacterID DValue). Not that
@@ -272,6 +272,7 @@ std::wstring CharacterFile()
 }
 
 std::set<int> g_watchMe, g_watchTarget;
+std::set<int> g_combatOnly; // lines whose alert shows only in combat
 std::wstring g_watchFile; // the character's file they were read from (empty: none yet)
 
 std::set<int> ReadSet(const wchar_t* key)
@@ -358,6 +359,7 @@ void ReadWatches()
     ++g_charEpoch;
     g_watchMe.clear();
     g_watchTarget.clear();
+    g_combatOnly.clear();
     g_placeX = g_placeY = -1.0f;
     const BuffsConfig& b = Cfg().buffs;
     g_charSettingsSet = false;
@@ -365,6 +367,7 @@ void ReadWatches()
     if (!file.empty()) {
         g_watchMe = ReadSet(L"Me");
         g_watchTarget = ReadSet(L"Target");
+        g_combatOnly = ReadSet(L"Combat");
         g_placeX = ReadNumber(L"X", b.alertX); // (none saved yet: where it was)
         g_placeY = ReadNumber(L"Y", b.alertY);
         CharSettings c;
@@ -420,6 +423,30 @@ void SetLocked(bool locked) // the "i" menu: at once, and in the options
 }
 
 // --- what's missing ---------------------------------------------------------------------------------
+
+// You in combat: the game's own state (n3::InCombat - you're fighting, or someone near is fighting you). *now is it as
+// it is; the result is held a few seconds after it ends, so a "You" box doesn't flash up between one kill and the
+// next pull. "Target" boxes go by *now (no hold: a box for a target you've left shouldn't stay).
+constexpr float kCombatRange = 80.0f; // metres
+constexpr DWORD kCombatHoldMs = 3000;
+bool g_combatSeen = false;
+DWORD g_combatAt = 0; // when you were last seen in combat
+
+bool YouInCombat(bool* rightNow)
+{
+    const DWORD now = GetTickCount();
+    *rightNow = n3::InCombat(game::Identity{50000, game::ClientInstance()}, kCombatRange);
+    if (*rightNow) {
+        g_combatSeen = true;
+        g_combatAt = now;
+    }
+    const bool combat = g_combatSeen && now - g_combatAt < kCombatHoldMs;
+    static bool was = false;
+    if (combat != was && Debug())
+        Log("[auras] %s combat", combat ? "in" : "out of");
+    was = combat;
+    return combat;
+}
 
 std::set<int> RunningLines(const void* nanoList)
 {
@@ -510,8 +537,11 @@ void UpdateAlert(HWND hwnd)
         lines[line];
     for (int line : g_watchTarget)
         lines[line];
+    bool fightingNow = false;
+    const bool fighting = YouInCombat(&fightingNow);
     for (const Missing& x : FindMissing())
-        (x.target ? lines[x.line].second : lines[x.line].first) = true;
+        if (!g_combatOnly.count(x.line) || (x.target ? fightingNow : fighting)) // (combat-only lines: only in combat)
+            (x.target ? lines[x.line].second : lines[x.line].first) = true;
 
     gui::Point screen{};
     const float k = gui::GuiPerPx(hwnd, &screen);
@@ -670,8 +700,9 @@ void PaintPicker()
     std::vector<ap::PickRow> rows;
     std::string state = std::to_string(w) + "x" + std::to_string(h) + "|" + std::to_string(p.school) + "|" + std::to_string(p.first) + "|";
     for (int id : p.rows) {
-        rows.push_back({LineName(id), g_watchMe.count(id) > 0, g_watchTarget.count(id) > 0});
-        state += std::to_string(id) + (g_watchMe.count(id) ? "m" : "") + (g_watchTarget.count(id) ? "t" : "") + ",";
+        rows.push_back({LineName(id), g_watchMe.count(id) > 0, g_watchTarget.count(id) > 0, g_combatOnly.count(id) > 0});
+        state += std::to_string(id) + (g_watchMe.count(id) ? "m" : "") + (g_watchTarget.count(id) ? "t" : "") +
+                 (g_combatOnly.count(id) ? "c" : "") + ",";
     }
     if (state != p.surf.drawn && gui::AttachPainted(p.surf, p.list, w, h, k)) {
         perf::Slow slow("auras picker repaint");
@@ -796,7 +827,7 @@ bool Inside(const RECT& r, int x, int y)
     return x >= r.left && y >= r.top && x < r.right && y < r.bottom;
 }
 
-// A click in the picker: a school's tab, or a line's "Me" / "Target" box (the row's box widened to its column).
+// A click in the picker: a school's tab, or a line's "Me" / "Target" / "Combat" box (the row's box widened to its column).
 bool ClickPicker(int x, int y)
 {
     for (int s = 1; s <= ap::kSchools; ++s)
@@ -812,7 +843,7 @@ bool ClickPicker(int x, int y)
     if (row < 0)
         return false;
     const int i = row - g_picker.first, line = g_picker.rows[static_cast<size_t>(row)];
-    const RECT me = ap::MeBox(i), target = ap::TargetBox(i);
+    const RECT me = ap::MeBox(i), target = ap::TargetBox(i), combat = ap::CombatBox(i);
     auto toggle = [&](std::set<int>& set, const wchar_t* key) {
         if (!set.erase(line))
             set.insert(line);
@@ -822,6 +853,8 @@ bool ClickPicker(int x, int y)
         toggle(g_watchMe, L"Me");
     else if (x >= target.left - 12 && x < target.right + 12)
         toggle(g_watchTarget, L"Target");
+    else if (x >= combat.left - 12 && x < combat.right + 12)
+        toggle(g_combatOnly, L"Combat");
     else
         return false;
     return true;

@@ -2,6 +2,13 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.25
+
+### Missing Buff Alert
+- **Combat only:** each buff in the `/auras` window now has a **Combat** box next to **Me** and **Target**. Tick it and that buff's alert only shows while you're in combat, so you aren't nagged about fight buffs while you're out of combat.
+  - You're in combat while you're fighting, or while something near you is fighting you.
+  - **You** boxes stay up a few seconds after a fight ends, so they don't flash up between one kill and the next pull. **Target** boxes go as soon as the fight ends.
+
 ## 0.1.24
 
 ### Missing Buff Alert (new)

@@ -52,6 +52,12 @@ int Consider(const game::Identity& id, float* fraction);
 // The fight target: N3Msg_GetAttackingID, whoever the client character is attacking. False if none.
 bool FightTarget(game::Identity* out);
 
+// In combat, as the game decides it for the combat music (Gamecode 0x10059736, each character's Run): `who` (a
+// character) is fighting, or a character within `range` metres of it is fighting it. Read from each character's fight block
+// (SimpleChar_t +0x1D4: +0x44 the fight state, 1 = not fighting; +0x4C the Identity it fights - what
+// N3Msg_IsAttacking / N3Msg_GetTargetTarget read); the characters by n3Playfield_t::GetVicinityDynelList.
+bool InCombat(const game::Identity& who, float range);
+
 // The selected (nano) target: GUI InputConfig_t::GetCurrentTarget, where TargetingModule_t::SetTarget
 // puts every selection. False if none.
 bool SelectedTarget(game::Identity* out);

@@ -150,8 +150,9 @@ const raster::Font& AlertFont(int px)
 constexpr int kListTop = kTabH + 4 + kHeadH;
 constexpr int kBox = 16, kScrollW = 5;
 int g_pickW = kPickW, g_rows = kVisibleRows;
-int MeX() { return g_pickW - 104; }
-int TargetX() { return g_pickW - 48; }
+int MeX() { return g_pickW - 160; }
+int TargetX() { return g_pickW - 104; }
+int CombatX() { return g_pickW - 48; }
 
 } // namespace
 
@@ -211,6 +212,12 @@ RECT TargetBox(int visibleIndex)
     return RECT{TargetX() + 8, y, TargetX() + 8 + kBox, y + kBox};
 }
 
+RECT CombatBox(int visibleIndex)
+{
+    const int y = kListTop + visibleIndex * kRowH + (kRowH - kBox) / 2;
+    return RECT{CombatX() + 8, y, CombatX() + 8 + kBox, y + kBox};
+}
+
 int RowAt(int y, int first, int count)
 {
     if (y < kListTop)
@@ -240,6 +247,7 @@ void PaintPicker(gfx::Canvas& c, const std::wstring (&schools)[kSchools], int sc
     Text(c, g_small, L"Nano line", 36, headY, kHeadH, kDim);
     Text(c, g_small, L"Me", MeX() + 16, headY, kHeadH, kDim, true);
     Text(c, g_small, L"Target", TargetX() + 16, headY, kHeadH, kDim, true);
+    Text(c, g_small, L"Combat", CombatX() + 16, headY, kHeadH, kDim, true);
     Fill(c, 1, kListTop - 1, c.w - 1, kListTop, kEdge);
     const bool scroll = static_cast<int>(rows.size()) > g_rows;
     for (int i = 0; i < g_rows && first + i < static_cast<int>(rows.size()); ++i) {
@@ -250,6 +258,7 @@ void PaintPicker(gfx::Canvas& c, const std::wstring (&schools)[kSchools], int sc
         Text(c, g_text, Fit(g_text, r.name, static_cast<float>(MeX() - 36 - 6)), 36, y, kRowH, kText);
         Box(c, MeBox(i), r.me);
         Box(c, TargetBox(i), r.target);
+        Box(c, CombatBox(i), r.combat);
         Clear(c, PickIconRect(i));
     }
     if (rows.empty())

@@ -657,6 +657,17 @@ void MoveTo(Surface& s, float x, float y)
 
 void Show(Surface& s, bool show)
 {
+    // The game may have deleted the window (logging out to the character list deletes every window, Clarity's
+    // too): hiding it then, before anything had Checked it, read the freed window and crashed (0.1.25, the
+    // missing-buff alert's HideAlert). So it's looked up in the window list first, as Check does.
+    if (s.window) {
+        void* wc = WindowController();
+        if (!wc) {
+            Forget(s);
+            return;
+        }
+        Check(wc, s);
+    }
     if (s.window && Alive(s.window) && WindowIsVisible(s.window) != show)
         WindowShow(s.window, show);
 }

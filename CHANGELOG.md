@@ -2,6 +2,12 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.26
+
+### Fixes
+- **Fixed a crash when logging back in** after logging out to the character list.
+- **Clarity.log from the last session is kept** as `Clarity.log.old`, so after a crash the log isn't lost when you start the game again.
+
 ## 0.1.25
 
 ### Missing Buff Alert

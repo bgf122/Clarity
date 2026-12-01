@@ -29,6 +29,8 @@ void LogInit()
 {
     InitializeCriticalSection(&g_lock);
     std::wstring path = ModuleDir() + L"Clarity.log";
+    // The last session's log is kept: after a crash the game is started again and the new log replaced it.
+    MoveFileExW(path.c_str(), (path + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
     g_file = _wfopen(path.c_str(), L"w");
 }
 

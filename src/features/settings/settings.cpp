@@ -3,6 +3,7 @@
 #include "../../core/config.h"
 #include "../../core/hooks.h"
 #include "../../core/log.h"
+#include "../../core/wndproc.h"
 
 #include <windows.h>
 
@@ -248,6 +249,12 @@ constexpr int kItemCount = sizeof(kItems) / sizeof(kItems[0]);
 // Latest value per item from the GUI, written to the INI by Flush() on the init thread.
 std::atomic<bool> g_dirty[kItemCount];
 std::atomic<double> g_value[kItemCount];
+// What each item's DValue holds (registered, changed, or set to the settings loaded): another character's settings
+// loaded, the items whose value differs are set to it.
+std::atomic<double> g_held[kItemCount]; // (the observer runs on whichever thread set the DValue)
+int g_heldPreset[kPageCount];
+int g_syncedGeneration = 0;
+thread_local bool t_syncing = false; // Flush() is showing the settings loaded (nothing to save)
 
 // "Settings: Default / Custom" at the top of each page (kPage*). Choosing Default
 // puts the page's settings back to their defaults; changing any of them switches it to Custom.
@@ -433,6 +440,70 @@ void SetValue(const char* var, double value, bool isBool, bool isInt)
     StringDtor(name);
 }
 
+// --- the character's file ---------------------------------------------------------------------------------
+
+// The character's prefs folder, as the game makes it (Preferences_t::GetCharacterPath, GUI 0x101245F9: "%s%s/%s%u" of
+// AnarchyPath_t::GetPrefsPath(), Client_t::s_cPlayerName - the account - "Char" and the CharacterID DValue), with
+// Clarity.ini in it. Not that function itself: it keeps the first path it makes. Read on the game thread (the account
+// name is the game's std::string, set at login), every second.
+struct GameString { // VS2010 std::string
+    union {
+        char buf[16];
+        char* ptr;
+    };
+    uint32_t size, cap;
+};
+using PrefsPathFn = const GameString*(__cdecl*)();
+using GetDValueFn = void*(__cdecl*)(void* ret, const void* name, bool);
+using VariantAsIntFn = int(__thiscall*)(const void* self);
+PrefsPathFn PrefsPath;
+const GameString* PlayerName; // Client_t::s_cPlayerName (data)
+GetDValueFn GetDValue;
+VariantAsIntFn VariantAsInt;
+
+std::string Text(const GameString* s)
+{
+    if (!s || s->size > 4096)
+        return {};
+    return std::string(s->cap >= 16 ? s->ptr : s->buf, s->size);
+}
+
+std::wstring CharacterFile()
+{
+    if (!PrefsPath || !PlayerName || !GetDValue || !VariantAsInt)
+        return {};
+    const std::string prefs = Text(PrefsPath()), account = Text(PlayerName);
+    alignas(8) uint8_t name[kStringSize] = {}, value[0x40] = {};
+    StringCtor(name, "CharacterID");
+    GetDValue(value, name, false);
+    const int id = VariantAsInt(value);
+    VariantDtor(value);
+    StringDtor(name);
+    if (prefs.empty() || account.empty() || id <= 0)
+        return {};
+    const std::string path = prefs + account + "/Char" + std::to_string(static_cast<unsigned>(id)) + "/Clarity.ini";
+    wchar_t wide[MAX_PATH * 2] = {};
+    if (!MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, wide, MAX_PATH * 2))
+        return {};
+    return wide;
+}
+
+constexpr UINT_PTR kCharTimerId = 0xC1B2;
+bool g_charTimerSet = false;
+
+bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM, LRESULT* result)
+{
+    if (!g_charTimerSet)
+        g_charTimerSet = SetTimer(hwnd, kCharTimerId, 1000, nullptr) != 0;
+    if (msg != WM_TIMER || wp != kCharTimerId)
+        return false;
+    const std::wstring file = CharacterFile();
+    if (!file.empty()) // (logged out: the last character's stay)
+        SetCharacterConfigPath(file);
+    *result = 0;
+    return true;
+}
+
 // --- change observer --------------------------------------------------------------------------
 
 // DistributedValue_c vtable slot 1: DValueChanged(String const& name, DValueCategory_e, Variant const&),
@@ -440,7 +511,7 @@ void SetValue(const char* var, double value, bool isBool, bool isInt)
 void __fastcall OnDValueChanged(void* /*self*/, void* /*edx*/, const void* name, int /*category*/, const void* value)
 {
     const char* n = StringCStr(name);
-    if (!n || strncmp(n, "CLR_", 4) != 0)
+    if (t_syncing || !n || strncmp(n, "CLR_", 4) != 0)
         return;
     for (int page = 0; page < kPageCount; ++page) {
         if (kPresetVars[page] && strcmp(n, kPresetVars[page]) == 0) {
@@ -452,6 +523,7 @@ void __fastcall OnDValueChanged(void* /*self*/, void* /*edx*/, const void* name,
     for (int i = 0; i < kItemCount; ++i) {
         if (strcmp(n, kItems[i].var) == 0) {
             const double v = VariantGetType(value) == kVariantBool ? (VariantAsBool(value) ? 1.0 : 0.0) : VariantAsDouble(value);
+            g_held[i].store(v);
             g_value[i].store(v);
             g_dirty[i].store(true);
             if (!t_resetting)
@@ -770,11 +842,15 @@ bool Install()
     HMODULE kb = GetModuleHandleA("kernelbase.dll");
     g_realCreateFileW = reinterpret_cast<CreateFileWFn>(GetProcAddress(kb ? kb : GetModuleHandleA("kernel32.dll"), "CreateFileW"));
 
-    for (const Item& item : kItems)
-        Register(item, item.Current());
+    g_syncedGeneration = ConfigGeneration();
+    for (int i = 0; i < kItemCount; ++i) {
+        g_held[i].store(kItems[i].Current());
+        Register(kItems[i], kItems[i].Current());
+    }
     for (int page = 0; page < kPageCount; ++page) {
+        g_heldPreset[page] = PageAtDefaults(page) ? kPresetDefault : kPresetCustom;
         if (kPresetVars[page])
-            RegisterPreset(kPresetVars[page], PageAtDefaults(page) ? kPresetDefault : kPresetCustom);
+            RegisterPreset(kPresetVars[page], g_heldPreset[page]);
     }
     g_gameTargetBars = GameTargetBars();
     RegisterFlag(kGameTargetBarsVar, g_gameTargetBars);
@@ -789,9 +865,59 @@ bool Install()
     // CreateFileA. AOReloaded patched that slot earlier; we take its value as "next".
     HMODULE crt = GetModuleHandleA("msvcr100.dll");
     const int patched = crt ? PatchImports(crt) : 0;
+
+    // Each character's settings: its own file (the game thread finds it).
+    const bool charOk = Resolve(PrefsPath, "BinaryIO.dll", "?GetPrefsPath@AnarchyPath_t@@SAABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@XZ") &
+                        Resolve(PlayerName, "Interfaces.dll", "?s_cPlayerName@Client_t@@0V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@A") &
+                        Resolve(GetDValue, "Utils.dll", "?GetDValue@DistributedValue_c@@SA?AVVariant@@ABVString@@_N@Z") &
+                        Resolve(VariantAsInt, "Utils.dll", "?AsInt32@Variant@@QBEJXZ");
+    if (charOk)
+        wndproc::Add(&OnMessage, "settings");
+    else
+        Log("[settings] no per-character settings: every character uses Clarity.ini");
     Log("[settings] %d DValues registered, msvcr100 CreateFile slots patched: %d (next A=%p W=%p)", kItemCount,
         patched, g_nextA, g_nextW);
     return patched > 0;
+}
+
+// Another character's settings (or a Clarity.ini edited by hand) loaded: the options window shows them. Not saved -
+// they're what's in the files.
+void ShowLoaded()
+{
+    const int generation = ConfigGeneration();
+    if (generation == g_syncedGeneration)
+        return;
+    g_syncedGeneration = generation;
+    t_syncing = true;
+    int shown = 0;
+    for (int i = 0; i < kItemCount; ++i) {
+        const Item& item = kItems[i];
+        if (g_dirty[i].load()) // (changed since: saved below, and loaded after)
+            continue;
+        const double now = item.Current();
+        // (saved with 3 significant digits)
+        wchar_t text[32];
+        double held = g_held[i].load();
+        swprintf_s(text, L"%.3g", held);
+        if (!item.isBool && !item.choices)
+            held = wcstod(text, nullptr);
+        if (std::fabs(now - held) <= 1e-6 * std::max(1.0, std::fabs(now)))
+            continue;
+        g_held[i].store(now);
+        SetValue(item.var, now, item.isBool, item.choices != nullptr);
+        ++shown;
+    }
+    for (int page = 0; page < kPageCount; ++page) {
+        const int preset = PageAtDefaults(page) ? kPresetDefault : kPresetCustom;
+        if (preset == g_heldPreset[page])
+            continue;
+        g_heldPreset[page] = preset;
+        if (kPresetVars[page])
+            SetValue(kPresetVars[page], preset, false, true);
+    }
+    t_syncing = false;
+    if (shown)
+        Log("[settings] %d options now as the settings loaded", shown);
 }
 
 std::mutex g_requestLock;
@@ -817,6 +943,8 @@ void SetOption(const char* var, double value)
 
 void Flush()
 {
+    ShowLoaded();
+
     // Options set elsewhere (a window's menu): through their DValues, so the options window shows them and the
     // observer queues them for Clarity.ini below.
     std::vector<std::pair<std::string, double>> requests;

@@ -1083,21 +1083,21 @@ struct Spot {
     float x = 0.0f, z = 0.0f;
 };
 Spot g_spot;                 // the last place outdoors
-bool g_spotRead = false;     // [Minimap] Last* read
+int g_spotEpoch = -1;        // the character [Minimap] Last* was read for (CharacterEpoch)
 bool g_spotSaved = true;     // g_spot is in Clarity.ini
 uint32_t g_insideLogged = 0; // the playfield last logged as inside
 uint32_t g_zoneLogged = 0;   // the playfield last logged as on a map
 
 void ReadSpot()
 {
-    g_spotRead = true;
-    const std::wstring path = ConfigPath();
+    g_spotEpoch = CharacterEpoch();
+    g_spotSaved = true;
     wchar_t v[32] = {};
-    GetPrivateProfileStringW(L"Minimap", L"LastZone", L"0", v, 32, path.c_str());
+    ConfigReadString(L"Minimap", L"LastZone", L"0", v, 32);
     g_spot.zone = static_cast<uint32_t>(wcstoul(v, nullptr, 10));
-    GetPrivateProfileStringW(L"Minimap", L"LastX", L"0", v, 32, path.c_str());
+    ConfigReadString(L"Minimap", L"LastX", L"0", v, 32);
     g_spot.x = wcstof(v, nullptr);
-    GetPrivateProfileStringW(L"Minimap", L"LastZ", L"0", v, 32, path.c_str());
+    ConfigReadString(L"Minimap", L"LastZ", L"0", v, 32);
     g_spot.z = wcstof(v, nullptr);
 }
 
@@ -1117,7 +1117,7 @@ void SaveSpot()
 // False if you're nowhere on the maps (inside, with no place outdoors known).
 bool Where(const void* n3, int* map, Spot* spot)
 {
-    if (!g_spotRead)
+    if (g_spotEpoch != CharacterEpoch()) // (another character: its own)
         ReadSpot();
     const game::Identity me{50000, game::ClientInstance()};
     game::Identity pf{};

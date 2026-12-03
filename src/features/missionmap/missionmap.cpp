@@ -399,12 +399,15 @@ std::string g_fittedFor;     // the missions (and map, and size) the view was la
 
 // The layer the player picked with - / +, kept in [Effects] MissionMapLevel (-1: none yet - the most detailed).
 // (Only the layer: the zoom is never saved.)
-int g_savedLevel = -2; // -2: not read yet
+int g_savedLevel = -1;
+int g_savedLevelEpoch = -1; // the character it was read for (CharacterEpoch; -1: not read yet)
 
 int SavedLevel()
 {
-    if (g_savedLevel == -2)
-        g_savedLevel = GetPrivateProfileIntW(L"Effects", L"MissionMapLevel", -1, ConfigPath().c_str());
+    if (g_savedLevelEpoch != CharacterEpoch()) { // (another character: its own)
+        g_savedLevelEpoch = CharacterEpoch();
+        g_savedLevel = ConfigReadInt(L"Effects", L"MissionMapLevel", -1);
+    }
     return g_savedLevel;
 }
 
@@ -1014,8 +1017,8 @@ void SizeWindow()
             }
             float w = frameW, h = frameH;
             if (opened) { // the player's size, if it's known
-                const float savedW = static_cast<float>(GetPrivateProfileIntW(L"Effects", L"MissionWindowW", 0, ConfigPath().c_str()));
-                const float savedH = static_cast<float>(GetPrivateProfileIntW(L"Effects", L"MissionWindowH", 0, ConfigPath().c_str()));
+                const float savedW = static_cast<float>(ConfigReadInt(L"Effects", L"MissionWindowW", 0));
+                const float savedH = static_cast<float>(ConfigReadInt(L"Effects", L"MissionWindowH", 0));
                 if (savedW > 0.0f && savedH > 0.0f) {
                     w = savedW;
                     h = savedH;

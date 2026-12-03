@@ -224,56 +224,13 @@ void ReadLines()
         Log("[auras] %zu nanos learned: %zu nano lines", count, g_lines.size());
 }
 
-// --- what's watched (per character: Prefs/<account>/Char<id>/Clarity.ini, [Auras] Me / Target / Combat) -------
-
-// The character's prefs folder, as the game makes it (Preferences_t::GetCharacterPath, GUI 0x101245F9: "%s%s/%s%u" of
-// AnarchyPath_t::GetPrefsPath(), Client_t::s_cPlayerName - the account - "Char" and the CharacterID DValue). Not that
-// function itself: it keeps the first path it makes. Empty before a character is in.
-using PrefsPathFn = const GameString*(__cdecl*)();
-using GetDValueFn = void*(__cdecl*)(void* ret, const void* name, bool);
-using VariantIntFn = int(__thiscall*)(const void* self);
-using VariantDtorFn = void(__thiscall*)(void* self);
-using UtilsStringFn = void*(__thiscall*)(void* self, const char* s);
-using UtilsStringDtorFn = void(__thiscall*)(void* self);
-
-PrefsPathFn PrefsPath;
-const GameString* PlayerName; // Client_t::s_cPlayerName (data)
-GetDValueFn GetDValue;
-VariantIntFn VariantAsInt;
-VariantDtorFn VariantDtor;
-UtilsStringFn UtilsString;
-UtilsStringDtorFn UtilsStringDtor;
-
-std::string Text(const GameString* s)
-{
-    if (!s || s->size > 4096)
-        return {};
-    return std::string(s->cap >= 16 ? s->ptr : s->buf, s->size);
-}
-
-std::wstring CharacterFile()
-{
-    if (!PrefsPath || !PlayerName || !GetDValue || !VariantAsInt || !UtilsString)
-        return {};
-    const std::string prefs = Text(PrefsPath()), account = Text(PlayerName);
-    alignas(8) uint8_t name[0x40] = {}, value[0x40] = {};
-    UtilsString(name, "CharacterID");
-    GetDValue(value, name, false);
-    const int id = VariantAsInt(value);
-    VariantDtor(value);
-    UtilsStringDtor(name);
-    if (prefs.empty() || account.empty() || id <= 0)
-        return {};
-    const std::string path = prefs + account + "/Char" + std::to_string(static_cast<unsigned>(id)) + "/Clarity.ini";
-    wchar_t wide[MAX_PATH * 2] = {};
-    if (!MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, wide, MAX_PATH * 2))
-        return {};
-    return wide;
-}
+// --- what's watched (per character: the character's Clarity.ini, [Auras] Me / Target / Combat) -------------------
 
 std::set<int> g_watchMe, g_watchTarget;
 std::set<int> g_combatOnly; // lines whose alert shows only in combat
 std::wstring g_watchFile; // the character's file they were read from (empty: none yet)
+float g_placeX = -1.0f, g_placeY = -1.0f; // where the alert was (before a box a line): the boxes' row centres there
+int g_charEpoch = 0; // counts characters coming in (the boxes read their places again)
 
 std::set<int> ReadSet(const wchar_t* key)
 {
@@ -298,31 +255,20 @@ void WriteSet(const wchar_t* key, const std::set<int>& set)
     WritePrivateProfileStringW(L"Auras", key, s.c_str(), g_watchFile.c_str());
 }
 
-// The alert's own settings, per character too: on / off, Locked and Size are options (the Buffs page), the place is
-// the alert's. A character's are brought back when it comes in (and put in the options, so the window shows them);
-// a change made in this game is saved to the character's file. They're taken from the options' changes, never from
-// Clarity.ini - two games running at once share that, and one would have saved the other's character's settings.
-// A character with none saved keeps the current ones.
-struct CharSettings {
-    bool enable = true, locked = true;
-    float size = 1.0f;
+// The alert's own settings (on / off, Locked, Size) are options, per character as every setting ([Buffs] Alert*).
+struct AlertSettings {
+    bool enable, locked;
+    float size;
 };
-CharSettings g_charSettings;   // the character's (before one is in: Clarity.ini's)
-bool g_charSettingsSet = false;
-float g_placeX = -1.0f, g_placeY = -1.0f; // where the alert was (before a box a line): the boxes' row centres there
-int g_charEpoch = 0; // counts characters coming in (the boxes read their places again)
 
-// Changed in this game's options (from the init thread): taken by the game thread's tick.
-std::atomic<int> g_optEnable{-1}, g_optLocked{-1};
-std::atomic<int> g_optSize{-1}; // per mille
+int g_lockedSet = -1; // the "i" menu's choice, until the settings have it (-1: none)
 
-const CharSettings& Settings()
+AlertSettings Settings()
 {
-    if (!g_charSettingsSet) {
-        const BuffsConfig& b = Cfg().buffs;
-        g_charSettings = CharSettings{b.alertEnable, b.alertLocked, b.alertSize};
-    }
-    return g_charSettings;
+    const BuffsConfig& b = Cfg().buffs;
+    if (g_lockedSet >= 0 && (g_lockedSet != 0) == b.alertLocked)
+        g_lockedSet = -1;
+    return AlertSettings{b.alertEnable, g_lockedSet >= 0 ? g_lockedSet != 0 : b.alertLocked, b.alertSize};
 }
 
 float ReadNumber(const wchar_t* key, float fallback)
@@ -341,18 +287,10 @@ void WriteNumber(const wchar_t* key, float v)
     WritePrivateProfileStringW(L"Auras", key, buf, g_watchFile.c_str());
 }
 
-void SaveSettings()
-{
-    const CharSettings& c = g_charSettings;
-    WriteNumber(L"Enable", c.enable ? 1.0f : 0.0f);
-    WriteNumber(L"Locked", c.locked ? 1.0f : 0.0f);
-    WriteNumber(L"Size", c.size);
-}
-
-// The character's watches and settings (read again when another character comes in).
+// The character's watches (read again when another character comes in).
 void ReadWatches()
 {
-    const std::wstring file = CharacterFile();
+    const std::wstring file = CharacterConfigPath();
     if (file == g_watchFile)
         return;
     g_watchFile = file;
@@ -362,63 +300,20 @@ void ReadWatches()
     g_combatOnly.clear();
     g_placeX = g_placeY = -1.0f;
     const BuffsConfig& b = Cfg().buffs;
-    g_charSettingsSet = false;
-    const CharSettings now = Settings();
     if (!file.empty()) {
         g_watchMe = ReadSet(L"Me");
         g_watchTarget = ReadSet(L"Target");
         g_combatOnly = ReadSet(L"Combat");
         g_placeX = ReadNumber(L"X", b.alertX); // (none saved yet: where it was)
         g_placeY = ReadNumber(L"Y", b.alertY);
-        CharSettings c;
-        c.enable = ReadNumber(L"Enable", now.enable ? 1.0f : 0.0f) != 0.0f;
-        c.locked = ReadNumber(L"Locked", now.locked ? 1.0f : 0.0f) != 0.0f;
-        c.size = std::clamp(ReadNumber(L"Size", now.size), 0.5f, 2.5f);
-        g_charSettings = c;
-        g_charSettingsSet = true;
-        SaveSettings();
-        // The options window follows (and Clarity.ini; this comes back through OnOptionChanged as the same values).
-        settings::SetOption("CLR_BfAlertEnable", c.enable ? 1.0 : 0.0);
-        settings::SetOption("CLR_BfAlertLocked", c.locked ? 1.0 : 0.0);
-        settings::SetOption("CLR_BfAlertSize", c.size);
     }
     Log("[auras] %zu lines watched on you, %zu on targets (%ls)", g_watchMe.size(), g_watchTarget.size(),
         file.empty() ? L"no character" : file.c_str());
 }
 
-void OnOptionChanged(const char* var, double value) // (init thread)
-{
-    if (strcmp(var, "CLR_BfAlertEnable") == 0)
-        g_optEnable.store(value != 0.0 ? 1 : 0);
-    else if (strcmp(var, "CLR_BfAlertLocked") == 0)
-        g_optLocked.store(value != 0.0 ? 1 : 0);
-    else if (strcmp(var, "CLR_BfAlertSize") == 0)
-        g_optSize.store(static_cast<int>(std::lround(value * 1000.0)));
-}
-
-// This game's option changes: the character's settings, saved.
-void FollowSettings()
-{
-    const int enable = g_optEnable.exchange(-1), locked = g_optLocked.exchange(-1), size = g_optSize.exchange(-1);
-    if (enable < 0 && locked < 0 && size < 0)
-        return;
-    Settings();
-    g_charSettingsSet = true;
-    if (enable >= 0)
-        g_charSettings.enable = enable != 0;
-    if (locked >= 0)
-        g_charSettings.locked = locked != 0;
-    if (size >= 0)
-        g_charSettings.size = std::clamp(size / 1000.0f, 0.5f, 2.5f);
-    SaveSettings();
-}
-
 void SetLocked(bool locked) // the "i" menu: at once, and in the options
 {
-    Settings();
-    g_charSettingsSet = true;
-    g_charSettings.locked = locked;
-    SaveSettings();
+    g_lockedSet = locked ? 1 : 0;
     settings::SetOption("CLR_BfAlertLocked", locked ? 1.0 : 0.0);
 }
 
@@ -521,7 +416,7 @@ std::wstring PlaceKey(const wchar_t* axis, int line)
 
 void UpdateAlert(HWND hwnd)
 {
-    const CharSettings& opt = Settings();
+    const AlertSettings opt = Settings();
     void* wc = gui::WindowController();
     if (!wc)
         return;
@@ -881,7 +776,6 @@ DWORD g_linesCheckedAt = 0;
 
 void Tick(HWND hwnd)
 {
-    FollowSettings();
     if (!gui::InGame()) {
         HideAlert();
         return;
@@ -1003,13 +897,6 @@ bool Install()
                   "?N3Msg_GetNanoTemplateInfoList@N3InterfaceModule_t@@QBEPAV?$list@VNanoTemplateInfo_c@@V?$allocator@VNanoTemplateInfo_c@@@std@@@"
                   "std@@ABVIdentity_t@@@Z");
     ok &= Resolve(CrtDelete, "msvcr100.dll", "??3@YAXPAX@Z");
-    ok &= Resolve(PrefsPath, "BinaryIO.dll", "?GetPrefsPath@AnarchyPath_t@@SAABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@XZ");
-    ok &= Resolve(PlayerName, ifc, "?s_cPlayerName@Client_t@@0V?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@A");
-    ok &= Resolve(GetDValue, "Utils.dll", "?GetDValue@DistributedValue_c@@SA?AVVariant@@ABVString@@_N@Z");
-    ok &= Resolve(VariantAsInt, "Utils.dll", "?AsInt32@Variant@@QBEJXZ");
-    ok &= Resolve(VariantDtor, "Utils.dll", "??1Variant@@QAE@XZ");
-    ok &= Resolve(UtilsString, "Utils.dll", "??0String@@QAE@PBD@Z");
-    ok &= Resolve(UtilsStringDtor, "Utils.dll", "??1String@@QAE@XZ");
     Resolve(LdbText, "ldb.dll", "?GetText@LDBface@@SA?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@II@Z");
     Resolve(LdbTextKey, "ldb.dll", "?GetText@LDBface@@SA?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@IPBD@Z");
     if (!ok || !ap::EnsureFonts()) {
@@ -1020,7 +907,6 @@ bool Install()
     // The alert's lock, also in the window's "i" menu (as on the Buffs page).
     dock::AddMenuToggle(
         g_picker.win, "Lock Alert", [] { return Settings().locked; }, &SetLocked);
-    settings::AddChangeListener(&OnOptionChanged);
     wndproc::Add(&OnMessage, "auras");
     Log("[auras] ready: /auras picks the nano lines to watch");
     return true;

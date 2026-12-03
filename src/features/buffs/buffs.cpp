@@ -253,7 +253,7 @@ void* g_cellsWindow = nullptr; // the window the cells' views are in (a new wind
 void* g_wc = nullptr;
 bool g_disabled = false;
 bool g_shown = true;           // the NCU button's state ([Buffs] Shown)
-bool g_shownRead = false;
+int g_shownEpoch = -1;          // the character g_shown was read for (CharacterEpoch)
 float g_x = -1, g_y = -1;      // top-left, GUI units
 int g_w = 0, g_h = 0;          // size, pixels
 float g_cfgSeen[4] = {-2, -2, -2, -2};
@@ -372,7 +372,7 @@ void __fastcall NcuToggle(void* self, void* /*edx*/, void* module, bool open)
     g_ncuWanted = open;
     if (Cfg().buffs.enable && !g_disabled) {
         g_shown = open;
-        g_shownRead = true;
+        g_shownEpoch = CharacterEpoch();
         SaveShown();
         GameNcu(false);
         return;
@@ -414,9 +414,9 @@ void Update(HWND hwnd)
         g_cellsWindow = g_frame.window;
     }
     const BuffsConfig& cfg = Cfg().buffs;
-    if (!g_shownRead) {
+    if (g_shownEpoch != CharacterEpoch()) { // (another character: its own)
         g_shown = cfg.shown;
-        g_shownRead = true;
+        g_shownEpoch = CharacterEpoch();
     }
     // Turned on while the game's NCU window was open: it closes (the frame takes its place); turned off: the
     // game's window comes back if its button says so.

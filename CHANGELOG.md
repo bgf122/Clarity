@@ -2,6 +2,15 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.27
+
+### Settings per character
+- **Every Clarity setting is now kept for each character**: the options, where you've put your frames, the minimap, the action bars, the buff frame and the timer bars, whether the minimap and buff frame are shown, and the mission map's layer and window size. Log in on another character and its own settings come back, and the Clarity options show them.
+  - **Nothing to redo:** each character starts from the settings you have now, and only changes when you change something on that character.
+  - Each character's settings are in its own `Clarity.ini` in the game's prefs folder (`Prefs/<account>/Char<id>/`). The `Clarity.ini` in the client folder gives the settings a character hasn't changed yet.
+  - **Playing two characters at once** no longer mixes up their settings.
+- **Editing `Clarity.ini` by hand** while the game runs now also updates the Clarity options window.
+
 ## 0.1.26
 
 ### Fixes

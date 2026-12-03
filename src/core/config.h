@@ -195,7 +195,7 @@ struct ActionBarsConfig {
 struct BuffsConfig {
     bool enable = false;
     bool locked = false;     // unlocked: drag to move, the corner to resize
-    bool shown = true;       // shown or hidden (the game's NCU button / key switches; the same for every character)
+    bool shown = true;       // shown or hidden (the game's NCU button / key switches; per character)
     float opacity = 1.0f;    // 0.2-1
     bool rightToLeft = false; // the icons fill from the top right (as WoW's), else from the top left
     float x = -1.0f, y = -1.0f; // top-left (GUI units), saved when dragged; -1 = the upper middle of the screen
@@ -222,13 +222,34 @@ struct Config {
 // Current settings. Written only by LoadConfig (init thread); read by the game thread.
 const Config& Cfg();
 
-// Full path of Clarity.ini.
-const std::wstring& ConfigPath();
+// Settings are per character: the character's own Clarity.ini (Prefs/<account>/Char<id>/Clarity.ini, the file the
+// /auras lists are in too) over the client folder's, which gives whatever the character hasn't set - and everything
+// before a character is in. Every change is saved to the character's file.
 
-// Loads Clarity.ini from the client folder, writing a commented default file if missing.
+// The file changes are saved to: the character's, or the client folder's before a character is in.
+std::wstring ConfigPath();
+
+// The character's file (empty before a character is in).
+std::wstring CharacterConfigPath();
+
+// A character came in: its file (any thread; its folder is made if missing). The next ReloadConfigIfChanged loads it.
+void SetCharacterConfigPath(const std::wstring& path);
+
+// Counts the characters whose settings have been loaded (a feature that keeps something it read from the files reads
+// it again; Cfg() already has the character's).
+int CharacterEpoch();
+
+// Counts the loads.
+int ConfigGeneration();
+
+// A value as the settings are read: the character's, else the client folder's, else def.
+void ConfigReadString(const wchar_t* section, const wchar_t* key, const wchar_t* def, wchar_t* out, unsigned size);
+int ConfigReadInt(const wchar_t* section, const wchar_t* key, int def);
+
+// Loads Clarity.ini from the client folder (writing a commented default file if missing) and the character's over it.
 void LoadConfig();
 
-// Reloads if Clarity.ini changed on disk since the last load. Returns true if reloaded.
+// Reloads if either file changed on disk since the last load, or another character came in. Returns true if reloaded.
 bool ReloadConfigIfChanged();
 
 } // namespace prk

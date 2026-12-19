@@ -2,6 +2,11 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.31
+
+### Fixes
+- **Settings are per character again.** Since 0.1.28 every character used the client folder's Clarity.ini, so a change on one character showed up on all of them. Each character now has its own settings back, as they were before 0.1.28; anything you changed since then may need setting again on that character.
+
 ## 0.1.30
 
 ### Team Loot Popup

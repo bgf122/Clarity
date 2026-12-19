@@ -489,7 +489,7 @@ std::wstring CharacterFile()
     return wide;
 }
 
-constexpr UINT_PTR kCharTimerId = 0xC1B2;
+constexpr UINT_PTR kCharTimerId = 0xC1B3; // (0xC1B2 is the menu's: its handler, first, took every tick)
 bool g_charTimerSet = false;
 
 bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM, LRESULT* result)

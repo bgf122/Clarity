@@ -10,8 +10,9 @@
 // changes. Windows are kept and reused for later rows (slot i shows the i-th row).
 //
 // The results ("Loot Rolls", as WoW's): one more painted window, the last results newest first, the items' icons on
-// it. It opens when a result comes and closes 20 s after the last one unless the mouse is over it; "/lootroll" opens
-// it to stay (the X closes it).
+// it. At most lp::kResMaxH high: when the results don't fit, it stays that high and the mouse wheel over it scrolls
+// them a result at a time (g_listFirst, the top one shown). Only "/lootroll" opens it (again, or the X, closes it); a
+// result doesn't.
 #include "lootroll.h"
 
 #include "lr_paint.h"
@@ -61,8 +62,6 @@ constexpr int kGap = 4;                // pixels between rows
 constexpr DWORD kSameLineMs = 3000;    // the same line again within this: another chat window printing it
 constexpr int kDefaultSeconds = 60;    // a page that doesn't say how long
 constexpr size_t kMaxResults = 10;     // kept for the list
-constexpr size_t kAutoResults = 4;     // shown when it opens by itself
-constexpr DWORD kResultsShowMs = 20000;
 // The game's item slot (GFX_GUI_MULTILISTVIEW_SLOT_48_CLOSED: AFCM.dll's table of GUI image names, which the active
 // GUI's Graphics.uvgi resolves - so it's that GUI's own, e.g. ndGUI's) put under each icon: attached before the icon,
 // so the icon is drawn first and the slot fills its clear pixels (gui::AttachImage).
@@ -257,8 +256,8 @@ struct ResultEntry {
 };
 std::deque<ResultEntry> g_results; // newest first
 uint32_t g_resultsVersion = 0;
-bool g_listOpen = false, g_listPinned = false;
-DWORD g_listUntil = 0;
+bool g_listOpen = false;
+int g_listFirst = 0; // the result at the list's top (scrolled with the wheel)
 
 void AddResult(const Result& result)
 {
@@ -274,11 +273,10 @@ void AddResult(const Result& result)
     if (auto it = g_known.find(result.item); it != g_known.end())
         e.item = it->second;
     g_results.push_front(std::move(e));
+    g_listFirst = 0; // (the newest at the top)
     while (g_results.size() > kMaxResults)
         g_results.pop_back();
     ++g_resultsVersion;
-    g_listOpen = true;
-    g_listUntil = GetTickCount() + kResultsShowMs;
     if (Debug())
         Log("[lootroll] %s won %s (%zu rolls)", result.winner.c_str(), result.item.c_str(), result.rolls.size());
 }
@@ -458,13 +456,11 @@ struct List {
 List g_list;
 bool g_closeHover = false;
 
-std::vector<lp::ResultView> ListViews(const gui::Point& screen, float k)
+// Every result kept, newest first.
+std::vector<lp::ResultView> AllViews()
 {
     std::vector<lp::ResultView> out;
-    const size_t most = g_listPinned ? kMaxResults : kAutoResults;
     for (const ResultEntry& e : g_results) {
-        if (out.size() >= most)
-            break;
         lp::ResultView v;
         v.name = Widen(e.name);
         v.ql = e.ql;
@@ -485,8 +481,17 @@ std::vector<lp::ResultView> ListViews(const gui::Point& screen, float k)
             v.lines.insert(v.lines.begin(), lp::ResultLine{Widen(e.result.winner), static_cast<lp::Kind>(e.result.kind), e.result.value, true,
                                                            e.result.winner == "You"});
         out.push_back(v);
-        // As many as fit the texture and the screen.
-        if (lp::ResultsHeight(out) > std::min(g_list.surf.texH, static_cast<int>(screen.y / k))) {
+    }
+    return out;
+}
+
+// The results from `first` on that fit a list `h` high.
+std::vector<lp::ResultView> Slice(const std::vector<lp::ResultView>& all, size_t first, int h)
+{
+    std::vector<lp::ResultView> out;
+    for (size_t i = first; i < all.size(); ++i) {
+        out.push_back(all[i]);
+        if (lp::ResultsHeight(out) > h) {
             out.pop_back();
             break;
         }
@@ -494,24 +499,27 @@ std::vector<lp::ResultView> ListViews(const gui::Point& screen, float k)
     return out;
 }
 
-void UpdateList(HWND hwnd, const gui::Point& screen, float k, DWORD now)
+void UpdateList(const gui::Point& screen, float k)
 {
-    if (g_list.surf.window && g_listOpen && !g_listPinned && now > g_listUntil) {
-        // Closes by itself, unless the mouse is over it.
-        POINT pt;
-        GetCursorPos(&pt);
-        ScreenToClient(hwnd, &pt);
-        const gui::Rect f = gui::WindowFrame(g_list.surf.window);
-        const float gx = pt.x * k, gy = pt.y * k;
-        if (!(gx >= f.left && gy >= f.top && gx < f.left + g_list.surf.gw && gy < f.top + g_list.surf.gh))
-            g_listOpen = false;
-    }
     if (!g_listOpen) {
         gui::Show(g_list.surf, false);
         return;
     }
-    const std::vector<lp::ResultView> views = ListViews(screen, k);
-    const int h = lp::ResultsHeight(views);
+    // As high as the results need, at most its most height, the texture and the screen; the results that don't fit
+    // are scrolled to.
+    const std::vector<lp::ResultView> all = AllViews();
+    const int h = std::min({lp::ResultsHeight(all), lp::kResMaxH, g_list.surf.texH, static_cast<int>(screen.y / k)});
+    int last = 0; // the furthest it scrolls: the first result from which all the rest fit
+    while (last + 1 < static_cast<int>(all.size()) && lp::ResultsHeight({all.begin() + last, all.end()}) > h)
+        ++last;
+    g_listFirst = std::clamp(g_listFirst, 0, last);
+    const std::vector<lp::ResultView> views = Slice(all, static_cast<size_t>(g_listFirst), h);
+    lp::ResultsScroll scroll;
+    scroll.first = g_listFirst;
+    scroll.last = last;
+    scroll.shown = static_cast<int>(views.size());
+    scroll.total = static_cast<int>(all.size());
+    const lp::ResultsScroll* scrolled = last > 0 ? &scroll : nullptr;
     g_list.surf.flags = kFrontFlags;
     if (g_list.surf.h != h) // (another size: Ensure resizes it; painted again)
         g_list.state.clear();
@@ -534,11 +542,11 @@ void UpdateList(HWND hwnd, const gui::Point& screen, float k, DWORD now)
     gui::Show(g_list.surf, true);
     if (fresh)
         gui::WindowFront(g_list.surf.window);
-    const std::string state = std::to_string(g_resultsVersion) + "|" + std::to_string(views.size());
+    const std::string state = std::to_string(g_resultsVersion) + "|" + std::to_string(g_listFirst) + "|" + std::to_string(views.size());
     if (state != g_list.state || g_list.shown.w != g_list.surf.w || g_list.shown.h != g_list.surf.h) {
         perf::Slow slow("loot list repaint");
         g_list.clean.Reset(g_list.surf.w, g_list.surf.h);
-        lp::PaintResults(g_list.clean, views, false);
+        lp::PaintResults(g_list.clean, views, false, scrolled);
         g_list.shown = g_list.clean;
         if (g_closeHover)
             lp::PaintClose(g_list.shown, true);
@@ -553,7 +561,7 @@ void UpdateList(HWND hwnd, const gui::Point& screen, float k, DWORD now)
         g_list.closeShown = g_closeHover;
         gui::Upload(g_list.surf, g_list.shown, &xr);
     }
-    std::string iconsFor = std::to_string(g_resultsVersion) + "|" + std::to_string(views.size());
+    const std::string& iconsFor = state;
     if (iconsFor != g_list.iconsFor) {
         for (void* img : g_list.icons)
             gui::DestroyImage(g_list.surf.view, img);
@@ -561,7 +569,8 @@ void UpdateList(HWND hwnd, const gui::Point& screen, float k, DWORD now)
         g_list.iconsFor = iconsFor;
         for (size_t i = 0; i < views.size(); ++i) {
             void *slot = nullptr, *img = nullptr;
-            AttachIcon(g_list.surf.view, IconOfIds(g_results[i].item.lowId, g_results[i].item.highId), lp::ResultIconRect(views, i), k,
+            const ResultEntry& e = g_results[static_cast<size_t>(g_listFirst) + i];
+            AttachIcon(g_list.surf.view, IconOfIds(e.item.lowId, e.item.highId), lp::ResultIconRect(views, i), k,
                        &slot, &img);
             for (void* p : {slot, img})
                 if (p)
@@ -583,7 +592,7 @@ void Update(HWND hwnd)
                  g_rows.end());
     if (!Enabled() || !gui::InGame()) {
         g_rows.clear();
-        g_listOpen = g_listPinned = false;
+        g_listOpen = false;
         HideFrom(0);
         gui::Show(g_list.surf, false);
         return;
@@ -593,7 +602,7 @@ void Update(HWND hwnd)
     gui::Point screen{};
     const float k = gui::GuiPerPx(hwnd, &screen);
     UpdateRows(screen, k, now);
-    UpdateList(hwnd, screen, k, now);
+    UpdateList(screen, k);
 }
 
 // --- the mouse ----------------------------------------------------------------------------------------------------
@@ -680,6 +689,7 @@ void ShowTest()
         if (ParseResult(line, &result))
             AddResult(result);
     }
+    g_listOpen = true; // (a result doesn't open it)
     Log("[lootroll] test rows and results shown (the rows' buttons say nothing)");
 }
 
@@ -696,8 +706,8 @@ bool OnCommand(const char* line)
         for (Row& r : g_rows)
             r.done = true;
     } else { // the results list, to stay (again: closed)
-        g_listPinned = !(g_listOpen && g_listPinned);
-        g_listOpen = g_listPinned;
+        g_listOpen = !g_listOpen;
+        g_listFirst = 0;
         ++g_resultsVersion;
     }
     return true;
@@ -735,6 +745,17 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
         }
         *result = 0;
         return true;
+    case WM_MOUSEWHEEL: { // over the list: scrolls it a result a step
+        POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        ScreenToClient(hwnd, &pt);
+        int px = 0, py = 0;
+        if (!g_listOpen || !Over(g_list.surf, hwnd, pt.x, pt.y, &px, &py))
+            return false;
+        g_listFirst = std::max(0, g_listFirst + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1)); // (UpdateList keeps it in range)
+        Update(hwnd);
+        *result = 0;
+        return true;
+    }
     case WM_MOUSEMOVE: {
         const int mx = static_cast<short>(LOWORD(lp)), my = static_cast<short>(HIWORD(lp));
         if (g_drag != kNoDrag) {
@@ -762,7 +783,7 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
         int px = 0, py = 0;
         if (Over(g_list.surf, hwnd, mx, my, &px, &py)) {
             if (InRect(lp::ResultsCloseRect(), px, py)) { // the X
-                g_listOpen = g_listPinned = false;
+                g_listOpen = false;
                 Update(hwnd);
                 *result = 0;
                 return true;

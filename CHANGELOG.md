@@ -2,6 +2,12 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.32
+
+### Loot Rolls
+- **No longer opens by itself** when a roll ends. Type `/lootroll` to open it, and `/lootroll` again or its X to close it.
+- **No longer grows taller than the screen**: it stops at a set height, and when your last 10 rolls don't fit, scroll them with the mouse wheel. A bar on its right shows where you are.
+
 ## 0.1.31
 
 ### Fixes

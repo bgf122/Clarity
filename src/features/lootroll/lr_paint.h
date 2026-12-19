@@ -69,10 +69,15 @@ struct ResultView {
 };
 
 constexpr int kResW = 300, kResMaxLines = 8;
+constexpr int kResMaxH = 480; // the list's most height: the newest results that fit (one always does: 42 + 240)
 int ResultsHeight(const std::vector<ResultView>& v);
 RECT ResultIconRect(const std::vector<ResultView>& v, size_t i);
 RECT ResultsCloseRect();
-void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover);
+// Scrolled (more results than fit): `shown` of `total` from `first`, which goes up to `last`; a scrollbar on the right.
+struct ResultsScroll {
+    int first = 0, last = 0, shown = 0, total = 0;
+};
+void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover, const ResultsScroll* scroll = nullptr);
 // The X alone (ResultsCloseRect), over what PaintResults painted there with it not hovered.
 void PaintClose(gfx::Canvas& c, bool hover);
 

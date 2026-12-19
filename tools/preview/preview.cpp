@@ -656,7 +656,12 @@ void LootScene(const std::wstring& path)
     }
     Canvas res;
     res.Reset(lp::kResW, resH);
-    lp::PaintResults(res, results, false);
+    lp::ResultsScroll scroll; // (as if 5 results were kept and the list scrolled one down)
+    scroll.first = 1;
+    scroll.last = 3;
+    scroll.shown = 2;
+    scroll.total = 5;
+    lp::PaintResults(res, results, false, &scroll);
     const int rx = pad * 2 + lp::kW;
     c.Paste(res, rx, top);
     for (size_t i = 0; i < results.size(); ++i) {

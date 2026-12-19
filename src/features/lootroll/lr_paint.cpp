@@ -579,6 +579,7 @@ void PaintBar(gfx::Canvas& c, const std::vector<std::wstring>& buttons, float fr
 
 namespace {
 
+constexpr int kResScrollX = 10, kResScrollW = 4; // the scrollbar: kResScrollX in from the right edge
 constexpr int kResHead = 36, kResItemH = 56, kResLineH = 22, kResGap = 8, kResIcon = 48;
 
 int ItemHeight(const ResultView& r)
@@ -619,8 +620,9 @@ void PaintClose(gfx::Canvas& c, bool hover)
     Harden(c, x);
 }
 
-void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover)
+void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover, const ResultsScroll* scroll)
 {
+    const int bandRight = scroll ? kResW - kResScrollX - 2 : kResW - 10;
     EnsureFonts();
     frame::PaintFrame(c, kFrameScale);
     Text(c, kFontName, L"Loot Rolls", 14, 9, 24, frame::kTealRgb);
@@ -642,7 +644,7 @@ void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHo
             const ResultLine& l = r.lines[static_cast<size_t>(n)];
             if (n % 2 == 0)
                 for (int yy = y; yy < y + kResLineH; ++yy)
-                    for (int xx = 10; xx < kResW - 10; ++xx)
+                    for (int xx = 10; xx < bandRight; ++xx)
                         c.Blend(xx, yy, 0xFFFFFF, 0.035f);
             if (l.won) { // a gold tick
                 c.Line(16.0f, y + 11.5f, 20.0f, y + 15.5f, 2.2f, 0xE8C547, 1.0f);
@@ -659,6 +661,15 @@ void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHo
             y += kResLineH;
         }
         y += kResGap;
+    }
+    if (scroll) { // the track, and the thumb over the part shown (as the /auras picker's)
+        const int x0 = kResW - kResScrollX, x1 = x0 + kResScrollW;
+        const int top = kResHead + 2, h = c.h - top - static_cast<int>(frame::Cut(kFrameScale)) - 2, n = std::max(1, scroll->total);
+        const int barH = std::clamp(h * scroll->shown / n, 12, h);
+        const int barY = top + (h - barH) * scroll->first / std::max(1, scroll->last);
+        for (int yy = top; yy < top + h; ++yy)
+            for (int xx = x0; xx < x1; ++xx)
+                c.Blend(xx, yy, yy >= barY && yy < barY + barH ? 0x4A5563 : 0x161C24, 1.0f);
     }
     Harden(c, RECT{0, 0, c.w, c.h});
 }

@@ -2,6 +2,11 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.29
+
+### Fixes
+- **The Team Loot Popup and the Loot Rolls list now keep each character's own spot.** After switching characters without restarting the game, they used to stay where the first character had them.
+
 ## 0.1.28
 
 ### Team Loot Popup (new)

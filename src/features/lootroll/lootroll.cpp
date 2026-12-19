@@ -151,10 +151,12 @@ float g_dragX = 0.0f, g_dragY = 0.0f;
 float g_x = -1.0f, g_y = -1.0f;   // the stack's top-left, GUI units (-1: the default)
 float g_lx = -1.0f, g_ly = -1.0f; // the results list's
 bool g_placeRead = false;
+int g_placeEpoch = -1; // the character whose places were read (another one's settings loaded: read again)
 
 void ReadPlace()
 {
     g_placeRead = true;
+    g_placeEpoch = CharacterEpoch();
     g_x = static_cast<float>(ConfigReadInt(L"Effects", L"LootX", -1));
     g_y = static_cast<float>(ConfigReadInt(L"Effects", L"LootY", -1));
     g_lx = static_cast<float>(ConfigReadInt(L"Effects", L"LootListX", -1));
@@ -519,7 +521,7 @@ void Update(HWND hwnd)
         gui::Show(g_list.surf, false);
         return;
     }
-    if (!g_placeRead)
+    if (!g_placeRead || (g_placeEpoch != CharacterEpoch() && g_drag == kNoDrag))
         ReadPlace();
     gui::Point screen{};
     const float k = gui::GuiPerPx(hwnd, &screen);

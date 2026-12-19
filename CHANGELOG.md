@@ -2,6 +2,16 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.30
+
+### Team Loot Popup
+- **Item icons sit in your GUI's own inventory slot**, so the game no longer shows through around them.
+- **The time left is no longer written next to the bar**; the bar is longer instead.
+- **No more stutter** when you move the mouse over Need, Greed or Pass, or over the Loot Rolls list's X.
+
+### Minimap
+- **The planet map is gone from the minimap**: no more layers button, and + / − always zoom the local map. The Advanced Mission Terminal's planet map is unchanged.
+
 ## 0.1.29
 
 ### Fixes

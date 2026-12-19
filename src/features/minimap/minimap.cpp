@@ -489,39 +489,12 @@ void* MakeBlob(Blob kind)
     return blob;
 }
 
-// The compass letters N, E, S, W, the zoom buttons' + and -, and the layer button's symbol, in 32x32
-// cells of a 256x32 texture,
+// The compass letters N, E, S, W and the zoom buttons' + and -, in 32x32 cells of a 256x32 texture,
 // white over a dark outline.
 constexpr int kCell = 32;
-constexpr wchar_t kCompassLetters[] = L"NESW"; // cells 4-6: +, - and the layers symbol (drawn)
+constexpr wchar_t kCompassLetters[] = L"NESW"; // cells 4-5: + and - (drawn)
 constexpr int kCompassCells = 8; // the texture has room for 8 (256x32)
-constexpr int kGlyphPlus = 4, kGlyphMinus = 5, kGlyphLayers = 6;
-
-// The layers symbol: three stacked flat diamonds, the top one whole, the two below showing as chevrons
-// under it with a gap - 4x4 supersampled coverage in a 32x32 cell.
-raster::Mask LayersSymbol()
-{
-    raster::Mask m(kCell, kCell);
-    constexpr float cx = 16.0f, hw = 6.5f, hh = 3.25f, step = 3.0f, gap = 1.2f;
-    constexpr float top = 13.0f; // the top diamond's centre (the three span 9.75..22.25: centred on 16)
-    auto in = [&](float x, float y, float cy, float grow) {
-        return std::fabs(x - cx) / (hw + grow) + std::fabs(y - cy) / (hh + grow * 0.5f) <= 1.0f;
-    };
-    for (int py = 0; py < kCell; ++py)
-        for (int px = 0; px < kCell; ++px) {
-            int hits = 0;
-            for (int sy = 0; sy < 4; ++sy)
-                for (int sx = 0; sx < 4; ++sx) {
-                    const float x = px + (sx + 0.5f) / 4.0f, y = py + (sy + 0.5f) / 4.0f;
-                    bool on = in(x, y, top, 0.0f);
-                    for (int k = 1; k < 3 && !on; ++k) // a chevron: its diamond, minus the one above and a gap
-                        on = in(x, y, top + step * k, 0.0f) && !in(x, y, top + step * (k - 1), gap) && y > top + step * k - 1.0f;
-                    hits += on ? 1 : 0;
-                }
-            m.a[static_cast<size_t>(py) * kCell + px] = hits / 16.0f;
-        }
-    return m;
-}
+constexpr int kGlyphPlus = 4, kGlyphMinus = 5;
 
 // The zoom buttons' + (both bars) and - (the level one): 12 px bars 2.6 px thick, centred in the cell.
 raster::Mask Bars(bool plus)
@@ -567,11 +540,9 @@ void* MakeCompass()
         return nullptr;
     static uint32_t pixels[kCompassCells * kCell * kCell];
     memset(pixels, 0, sizeof(pixels));
-    for (int k = 0; k <= kGlyphLayers; ++k) {
+    for (int k = 0; k <= kGlyphMinus; ++k) {
         raster::Mask glyph;
-        if (k == kGlyphLayers) {
-            glyph = LayersSymbol();
-        } else if (k == kGlyphPlus || k == kGlyphMinus) {
+        if (k == kGlyphPlus || k == kGlyphMinus) {
             glyph = Bars(k == kGlyphPlus);
         } else { // a letter, moved so its ink is in the middle of the cell (the badge's centre)
             const float tw = font.TextWidth(&kCompassLetters[k], 1);
@@ -891,7 +862,7 @@ void Ground(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, f
         }
 }
 
-// --- the planet layer -------------------------------------------------------------------------
+// --- the planet maps (for the mission map) ------------------------------------------------------
 //
 // The planet map's own files (cd_image/textures/PlanetMap): the map the player picked in the planet map
 // window - DValue PlanetMapIndexFile (default "Normal/PlanetMapIndexNormal.txt") for Rubi-Ka,
@@ -901,11 +872,10 @@ void Ground(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, f
 // column by column (PNG images in the tile file). Coordinates: <Playfield id x xscale z zscale> per zone.
 // Where you are on it, as the planet map window (GUI 0x1004B81A): planet = the zone's (x, z) + your
 // position; pixel x = (planet x - 31022) * (MapRect width / 18751) * xscale + MapRect left, pixel y =
-// MapRect height - ((planet z - 24880) * (MapRect height / 24115) * zscale + MapRect top). Its zoom
-// switches levels, as the planet map window's (GUI 0x1004B447 / 0x1004B468: ZoomLev +1 / -1 within the
-// levels, each shown as it is): here too, + and - go up and down the levels, a texel a GUI unit.
-// [Minimap] PlanetLevel (-1 = the most detailed). Inside (dungeons, buildings, missions: playfields not
-// on the maps) it shows the last place you were outdoors. The files are read by core/planet.
+// MapRect height - ((planet z - 24880) * (MapRect height / 24115) * zscale + MapRect top). Inside (dungeons,
+// buildings, missions: playfields not on the maps) you are where you were last outdoors. The files are read by
+// core/planet. The minimap itself no longer shows the planet map (the user had it taken out): these are for the
+// mission map (PlanetMap, PlanetMapOf, PlanetSpot, DrawPlanetArea).
 constexpr size_t kTileCacheMax = 48;
 
 using PlanetLevel = planet::Level;
@@ -917,28 +887,18 @@ const char* const kMapDefault[kMaps] = {"Normal/PlanetMapIndexNormal.txt", "Shad
 PlanetMap g_maps[kMaps];
 std::string g_mapFile[kMaps];      // the index file each was loaded from
 DWORD g_mapChoiceAt = 0;           // when the DValues were last read
-int g_mapShown = 0;                // which map the planet layer is on (this frame)
 // Locked, dragging the map moves what it shows: the view's centre is you plus g_pan (metres east, north);
-// a click without a drag, or a new playfield, centres it on you again; so does moving, on the local map
-// (the planet layer stays where it was dragged). g_ppmX / g_ppmZ: GUI units a metre on the layer drawn
-// last (for the drag).
+// a click without a drag, a new playfield, or moving centres it on you again. g_ppmX / g_ppmZ: GUI units a
+// metre on the map drawn last (for the drag).
 struct Pan {
     float x = 0.0f, z = 0.0f;
 };
 Pan g_pan;
 float g_ppmX = 0.0f, g_ppmZ = 0.0f;
-struct PlanetView {
-    int map = -1, level = 0;
-    float px = 0.0f, py = 0.0f; // the pixel at the map's centre
-};
-PlanetView g_view; // the planet layer as drawn last
 const void* g_panPlayfield = nullptr; // the playfield the pan is for
 bool g_panning = false;               // locked: the map is being dragged
 game::Vec3 g_panMe{};                 // where you were when the map was dragged (local map)
 constexpr float kPanMoveM = 0.5f;     // moving this far centres the local map
-std::map<uint64_t, void*> g_planetTiles; // map, level, column, row -> RTexture_t (game thread)
-int g_planetLevel = -1;                  // the level shown (game thread)
-int g_planetLevelSeen = -2;              // [Minimap] PlanetLevel as last taken
 
 // A DValue as text ("" if it isn't set). VS2010 std::string: 16-byte buffer or pointer, size, capacity.
 std::string DValueText(const char* name)
@@ -973,8 +933,7 @@ uint64_t TileKey(int map, int level, int col, int row)
            static_cast<uint64_t>(row);
 }
 
-// The planet tiles the mission map has drawn (DrawPlanetArea), kept apart from the minimap's: each trims its
-// own to what it shows.
+// The planet tiles the mission map has drawn (DrawPlanetArea): map, level, column, row -> RTexture_t.
 std::map<uint64_t, void*> g_areaTiles;
 
 using TileCache = std::map<uint64_t, void*>;
@@ -994,7 +953,6 @@ void DropTiles(TileCache& cache, int map)
 
 void DropTiles(int map)
 {
-    DropTiles(g_planetTiles, map);
     DropTiles(g_areaTiles, map);
 }
 
@@ -1020,24 +978,6 @@ void* PlanetTile(TileCache& cache, const PlanetMap& pm, int map, int level, int 
     if (tex && game::WriteTexture(tex, argb.data(), w, h))
         slot = tex;
     return slot;
-}
-
-// Tiles of other maps or levels, or not near (col, row), let go when there are too many.
-void TrimPlanetTiles(int map, int level, int col, int row)
-{
-    if (g_planetTiles.size() <= kTileCacheMax)
-        return;
-    for (auto it = g_planetTiles.begin(); it != g_planetTiles.end();) {
-        const int m = static_cast<int>(it->first >> 48), lv = static_cast<int>((it->first >> 32) & 0xFFFF);
-        const int c = static_cast<int>((it->first >> 16) & 0xFFFF), r = static_cast<int>(it->first & 0xFFFF);
-        if (m != map || lv != level || std::abs(c - col) > 2 || std::abs(r - row) > 2) {
-            if (it->second)
-                ReleaseTexture(it->second);
-            it = g_planetTiles.erase(it);
-        } else {
-            ++it;
-        }
-    }
 }
 
 // Where a place (x, z in a zone) is on a level of a planet map (pixels).
@@ -1139,82 +1079,12 @@ bool Where(const void* n3, int* map, Spot* spot)
         SaveSpot();
     if (known && pf.instance != g_insideLogged) {
         g_insideLogged = pf.instance;
-        Log("[minimap] playfield %u (type 0x%X) isn't on the planet maps - the planet layer shows zone %u, where you were last outdoors",
+        Log("[minimap] playfield %u (type 0x%X) isn't on the planet maps - you're at zone %u there, where you were last outdoors",
             pf.instance, pf.type, g_spot.zone);
     }
     *map = MapOf(g_spot.zone);
     *spot = g_spot;
     return *map >= 0;
-}
-
-// Dungeons the planet map has a picture of (Saavick's map draws some static dungeons, e.g. Temple of
-// Three Winds, on the map itself, at their own place in its coordinates file): there the planet layer
-// is used whatever [Minimap] Layer says. Such a dungeon is a playfield on one of the maps where
-// MapData_c has rooms and no ground (indoors: the local layer would show only the game's room map).
-// The layers button there switches between the two for that visit only (g_dungeonLocal, not saved).
-uint32_t g_dungeonPf = 0;      // the playfield the choice below is for
-bool g_dungeonLocal = false;   // in that dungeon, the local layer was picked with the layers button
-bool g_inMappedDungeon = false; // this frame: you're in such a dungeon
-bool g_planetWanted = false;    // this frame: the planet layer is the one to show
-
-bool InMappedDungeon(const void* n3, const uint8_t* md)
-{
-    if (!n3 || !md || At<void*>(md, kMdGround) || At<const uint8_t*>(md, kMdRoomsBegin) == At<const uint8_t*>(md, kMdRoomsEnd))
-        return false;
-    ReadMapChoice();
-    const game::Identity me{50000, game::ClientInstance()};
-    game::Identity pf{};
-    float pos[3] = {};
-    if (!PositionData(n3, &me, &pf, pos))
-        return false;
-    if (pf.instance != g_dungeonPf) {
-        g_dungeonPf = pf.instance;
-        g_dungeonLocal = false;
-    }
-    return MapOf(pf.instance) >= 0;
-}
-
-// The level shown: [Minimap] PlanetLevel, -1 (or out of range) = the most detailed.
-int PlanetLevelShown()
-{
-    const int n = static_cast<int>(g_maps[g_mapShown].levels.size());
-    return g_planetLevel >= 0 && g_planetLevel < n ? g_planetLevel : n - 1;
-}
-
-// The planet layer: its tiles around the view's centre (where you are, moved by the pan), a texel a GUI
-// unit; *youX / *youY where you are on the screen. False if there's nothing to show here.
-bool Planet(void* viewport, const void* n3, float cx, float cy, float r, float* youX, float* youY)
-{
-    ReadMapChoice();
-    int map = -1;
-    Spot spot;
-    if (!Where(n3, &map, &spot))
-        return false;
-    g_mapShown = map;
-    const PlanetMap& pm = g_maps[map];
-    const int level = PlanetLevelShown();
-    const PlanetLevel& l = pm.levels[static_cast<size_t>(level)];
-    const ZoneCoords& z = pm.zones.at(spot.zone);
-    float ux, uy, px, py;
-    PlanetPixel(z, l, spot.x, spot.z, &ux, &uy);
-    PlanetPixel(z, l, spot.x + g_pan.x, spot.z + g_pan.z, &px, &py);
-    *youX = cx + (ux - px);
-    *youY = cy + (uy - py);
-    g_view = PlanetView{map, level, px, py};
-    planet::PixelsPerMetre(z, l, &g_ppmX, &g_ppmZ);
-    const float k = 1.0f, t = static_cast<float>(l.texture);
-    const float reach = r / k;
-    const int c0 = std::max(0, static_cast<int>(std::floor((px - reach) / t)));
-    const int c1 = std::min(l.cols - 1, static_cast<int>(std::floor((px + reach) / t)));
-    const int r0 = std::max(0, static_cast<int>(std::floor((py - reach) / t)));
-    const int r1 = std::min(l.rows - 1, static_cast<int>(std::floor((py + reach) / t)));
-    for (int row = r0; row <= r1; ++row)
-        for (int col = c0; col <= c1; ++col)
-            if (void* tex = PlanetTile(g_planetTiles, pm, map, level, col, row))
-                ScreenQuad(viewport, g_textured, tex, 0xFFFFFFFF, cx + (col * t - px) * k, cy + (row * t - py) * k,
-                           cx + ((col + 1) * t - px) * k, cy + ((row + 1) * t - py) * k, 0.0f, 1.0f, cx, cy, r);
-    TrimPlanetTiles(map, level, static_cast<int>(px / t), static_cast<int>(py / t));
-    return true;
 }
 
 // --- markers: what's around you ---------------------------------------------------------------
@@ -1338,7 +1208,7 @@ struct Image {
     int w = 0, h = 0, size = 0;
 };
 Image g_planetYou;
-Image g_wpPlanet; // GFX_GUI_PLANETMAP_MISSION_MARKER2: the waypoint on the planet layer
+Image g_wpPlanet; // GFX_GUI_PLANETMAP_MISSION_MARKER2: a mission on a planet map (the mission map)
 
 Image MakeImage(int id, const char* what)
 {
@@ -1754,7 +1624,7 @@ void Blit(void* viewport, void* tex, float x, float y, float w, float h, float u
     End(viewport, g_textured);
 }
 
-// A badge with glyph k (N, E, S, W, +, -, layers) on it at angle a (radians clockwise from the top) on
+// A badge with glyph k (N, E, S, W, +, -) on it at angle a (radians clockwise from the top) on
 // the frame's band, rad px from the centre.
 void Badge(void* viewport, int k, float cx, float cy, float rad, float a, uint32_t argb)
 {
@@ -1778,20 +1648,16 @@ void Compass(void* viewport, float cx, float cy, float r, float north)
 // The zoom buttons: on the frame between E and S (radians clockwise from the top).
 constexpr float kZoomInAngle = 2.0f * 3.14159265f * 125.0f / 360.0f;
 constexpr float kZoomOutAngle = 2.0f * 3.14159265f * 150.0f / 360.0f;
-constexpr float kLayerAngle = 2.0f * 3.14159265f * 225.0f / 360.0f; // between S and W
 constexpr float kButtonRadius = 11.0f;
-
-// On the planet layer (when it's showing) + and - step its levels; on the local map they zoom.
-bool g_planetShown = false; // this frame showed the planet layer
 
 bool ZoomInAvailable()
 {
-    return g_planetShown ? PlanetLevelShown() < static_cast<int>(g_maps[g_mapShown].levels.size()) - 1 : g_zoom < kZoomMax;
+    return g_zoom < kZoomMax;
 }
 
 bool ZoomOutAvailable()
 {
-    return g_planetShown ? PlanetLevelShown() > 0 : g_zoom > kZoomMin;
+    return g_zoom > kZoomMin;
 }
 
 void ZoomButtons(void* viewport, float cx, float cy, float r)
@@ -1799,8 +1665,6 @@ void ZoomButtons(void* viewport, float cx, float cy, float r)
     const float band = r + kRingMid;
     Badge(viewport, kGlyphPlus, cx, cy, band, kZoomInAngle, ZoomInAvailable() ? 0xFF28D2BE : 0xFF5A6066);
     Badge(viewport, kGlyphMinus, cx, cy, band, kZoomOutAngle, ZoomOutAvailable() ? 0xFF28D2BE : 0xFF5A6066);
-    // The layer button: the layers symbol, teal on the local map, gold on the planet map.
-    Badge(viewport, kGlyphLayers, cx, cy, band, kLayerAngle, g_planetWanted ? 0xFFFFC83C : 0xFF28D2BE);
 }
 
 void Arrow(void* viewport, float cx, float cy, float size, float heading, uint32_t fill, uint32_t edge)
@@ -1827,19 +1691,6 @@ void PlayerArrow(void* viewport, float cx, float cy, float heading)
         Arrow(viewport, cx, cy, 4.0f * g_zoom, heading, 0xFFFFECAA, 0xFF141000);
 }
 
-// You on the planet layer: the planet map window's marker, 1:1.
-void PlanetYou(void* viewport, float x, float y, float heading)
-{
-    if (!g_planetYou.tex) {
-        PlayerArrow(viewport, x, y, heading);
-        return;
-    }
-    const float k = 1.0f / g_planetYou.size;
-    Blit(viewport, g_planetYou.tex, std::round(x - kPlanetYouHotspot), std::round(y - kPlanetYouHotspot),
-         static_cast<float>(g_planetYou.w), static_cast<float>(g_planetYou.h), 0.0f, g_planetYou.w * k,
-         g_planetYou.h * k, 0xFFFFFFFF);
-}
-
 // A GUI image 1:1 with its top left at (x, y) (rounded to whole pixels).
 void BlitImage(void* viewport, const Image& img, float x, float y)
 {
@@ -1850,8 +1701,8 @@ void BlitImage(void* viewport, const Image& img, float x, float y)
 
 // The mission waypoint, when it's in your playfield: its marker where it is on the map, and *angle its
 // direction from the map's centre (radians clockwise from the top). False if there's none here. ppm: the
-// local map's GUI units a metre (the planet layer uses g_view).
-bool WaypointMarker(void* viewport, const void* n3, bool planet, float ppm, float cx, float cy, float r, float* angle)
+// map's GUI units a metre.
+bool WaypointMarker(void* viewport, const void* n3, float ppm, float cx, float cy, float r, float* angle)
 {
     uint32_t zone = 0;
     float wx = 0.0f, wz = 0.0f, sx = 0.0f, sy = 0.0f;
@@ -1860,27 +1711,13 @@ bool WaypointMarker(void* viewport, const void* n3, bool planet, float ppm, floa
     float dx, dz;
     if (!WaypointOffset(n3, zone, wx, wz, &dx, &dz))
         return false;
-    if (planet) {
-        const int m = MapOf(zone);
-        if (m < 0 || m != g_view.map)
-            return false;
-        float px, py;
-        PlanetPixel(g_maps[m].zones.at(zone), g_maps[m].levels[static_cast<size_t>(g_view.level)], wx, wz, &px, &py);
-        sx = cx + (px - g_view.px);
-        sy = cy + (py - g_view.py);
-    } else {
-        if (!(ppm > 0.0f))
-            return false;
-        sx = cx + (dx - g_pan.x) * ppm;
-        sy = cy - (dz - g_pan.z) * ppm;
-    }
+    if (!(ppm > 0.0f))
+        return false;
+    sx = cx + (dx - g_pan.x) * ppm;
+    sy = cy - (dz - g_pan.z) * ppm;
     const float ex = sx - cx, ey = sy - cy;
-    if (ex * ex + ey * ey <= (r - 6.0f) * (r - 6.0f)) {
-        if (planet && g_wpPlanet.tex)
-            BlitImage(viewport, g_wpPlanet, sx - kPlanetMissionHotX, sy - kPlanetMissionHotY);
-        else if (!planet)
-            DrawCell(viewport, g_markerAtlas, kCellMission, sx, sy, 8.0f * g_zoom, 0.0f);
-    }
+    if (ex * ex + ey * ey <= (r - 6.0f) * (r - 6.0f))
+        DrawCell(viewport, g_markerAtlas, kCellMission, sx, sy, 8.0f * g_zoom, 0.0f);
     if (ex * ex + ey * ey < 1.0f)
         return false; // right at the centre: no direction
     *angle = std::atan2(ex, -ey);
@@ -2003,11 +1840,7 @@ void __fastcall Render(void* view, void* /*edx*/, void* viewport, float /*alpha*
     const uint8_t* md = g_mapData ? static_cast<const uint8_t*>(*g_mapData) : nullptr;
     float youX = cx, youY = cy; // where you are on the screen
     float localPpm = 0.0f;
-    g_inMappedDungeon = InMappedDungeon(n3, md);
-    g_planetWanted = g_inMappedDungeon ? !g_dungeonLocal : Cfg().minimap.layer == 1;
-    const bool planet = n3 && g_planetWanted && Planet(viewport, n3, cx, cy, r, &youX, &youY);
-    g_planetShown = planet;
-    if (md && n3 && !planet) {
+    if (md && n3) {
         const float mapScale = At<float>(md, kMdMapScale);
         const float ppm = (mapScale > 0.1f && mapScale < 100.0f ? 4.0f / mapScale : 2.0f) * g_zoom;
         g_ppmX = g_ppmZ = ppm;
@@ -2028,13 +1861,9 @@ void __fastcall Render(void* view, void* /*edx*/, void* viewport, float /*alpha*
         youY = cy + g_pan.z * ppm;
     }
     float wpAngle = 0.0f;
-    const bool waypoint = n3 && WaypointMarker(viewport, n3, planet, localPpm, cx, cy, r, &wpAngle);
-    if ((youX - cx) * (youX - cx) + (youY - cy) * (youY - cy) <= (r - 3.0f) * (r - 3.0f)) {
-        if (planet)
-            PlanetYou(viewport, youX, youY, heading);
-        else
-            PlayerArrow(viewport, youX, youY, heading);
-    }
+    const bool waypoint = n3 && WaypointMarker(viewport, n3, localPpm, cx, cy, r, &wpAngle);
+    if ((youX - cx) * (youX - cx) + (youY - cy) * (youY - cy) <= (r - 3.0f) * (r - 3.0f))
+        PlayerArrow(viewport, youX, youY, heading);
     Frame(viewport, screen.left, screen.top, static_cast<int>(std::lround(w)), static_cast<int>(std::lround(h)), r);
     Compass(viewport, cx, cy, r, 0.0f);
     ZoomButtons(viewport, cx, cy, r);
@@ -2259,10 +2088,6 @@ void Update(HWND hwnd)
     }
     if (!g_atlasesMade)
         MakeAtlases();
-    if (cfg.planetLevel != g_planetLevelSeen) {
-        g_planetLevelSeen = cfg.planetLevel;
-        g_planetLevel = cfg.planetLevel;
-    }
     if (cfg.zoom != g_zoomSeen) {
         g_zoomSeen = cfg.zoom;
         g_zoom = std::clamp(cfg.zoom, kZoomMin, kZoomMax);
@@ -2315,7 +2140,7 @@ bool Relative(HWND hwnd, int px, int py, float* dx, float* dy, float* mapR)
     return true;
 }
 
-// The button under a client-area point: +1 zoom in, -1 out, 2 the layer, 0 none.
+// The button under a client-area point: +1 zoom in, -1 out, 0 none.
 int ButtonAt(HWND hwnd, LPARAM lp)
 {
     float dx, dy, r;
@@ -2327,7 +2152,7 @@ int ButtonAt(HWND hwnd, LPARAM lp)
         const float bx = std::sin(a) * band, by = -std::cos(a) * band;
         return (dx - bx) * (dx - bx) + (dy - by) * (dy - by) <= hit;
     };
-    return onButton(kZoomInAngle) ? 1 : onButton(kZoomOutAngle) ? -1 : onButton(kLayerAngle) ? 2 : 0;
+    return onButton(kZoomInAngle) ? 1 : onButton(kZoomOutAngle) ? -1 : 0;
 }
 
 // One zoom step (25 percentage points) in or out, on the 25% grid; saved to [Minimap] Zoom.
@@ -2342,20 +2167,6 @@ void Zoom(int steps)
     WritePrivateProfileStringW(L"Minimap", L"Zoom", v, ConfigPath().c_str());
     // As a drag: until Clarity.ini is read again, its old value isn't a change to take.
     g_zoomSeen = Cfg().minimap.zoom;
-}
-
-// One planet level up (+1, more detail) or down (-1); saved to [Minimap] PlanetLevel.
-void PlanetZoom(int step)
-{
-    const int n = static_cast<int>(g_maps[g_mapShown].levels.size());
-    const int level = std::clamp(PlanetLevelShown() + step, 0, std::max(0, n - 1));
-    if (level == PlanetLevelShown())
-        return;
-    g_planetLevel = level;
-    wchar_t v[16];
-    swprintf_s(v, L"%d", level);
-    WritePrivateProfileStringW(L"Minimap", L"PlanetLevel", v, ConfigPath().c_str());
-    g_planetLevelSeen = Cfg().minimap.planetLevel; // as a drag: the old value isn't a change to take
 }
 
 bool g_swallowUp = false; // a button was pressed: its button-up isn't the game's
@@ -2407,14 +2218,7 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
         if (g_dragging || (wp & (MK_RBUTTON | MK_SHIFT | MK_CONTROL)))
             return false;
         if (const int b = ButtonAt(hwnd, lp)) {
-            if (b == 2 && g_inMappedDungeon) // the other layer, for this dungeon only
-                g_dungeonLocal = !g_dungeonLocal;
-            else if (b == 2) // the other layer, saved to [Minimap] Layer (read back at once: Clarity.ini is reloaded)
-                WritePrivateProfileStringW(L"Minimap", L"Layer", Cfg().minimap.layer == 1 ? L"0" : L"1", ConfigPath().c_str());
-            else if (g_planetShown)
-                PlanetZoom(b);
-            else
-                Zoom(b);
+            Zoom(b);
             g_swallowUp = true;
             *result = 0;
             return true;

@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <map>
+#include <string>
 #include <utility>
 
 namespace prk::lootroll::paint {
@@ -23,8 +26,7 @@ constexpr int kIconW = 38, kIconGap = 5;     // a bare icon's room
 // A bare icon's box: clear of the frame's ring and its teal line along the bottom (at kH - 5.5).
 constexpr int kIconTop = 38, kIconBottom = 70, kIconMaxH = 30;
 constexpr int kBarH = 10;
-constexpr int kTimeW = 34; // the time left, right of the bar
-constexpr uint32_t kNameRgb = 0xE6E9EC, kQlRgb = 0x9FC8FF, kTagRgb = 0xFF7A6B, kIconEdge = 0x6A6F74;
+constexpr uint32_t kNameRgb = 0xE6E9EC, kQlRgb = 0x9FC8FF, kTagRgb = 0xFF7A6B;
 constexpr uint32_t kNeedRgb = 0xE8C547, kPassRgb = 0xE0503C;
 
 enum { kFontName, kFontButton, kFontSmall, kFontText, kFontCount };
@@ -101,6 +103,17 @@ void Ellipse(gfx::Canvas& c, float cx, float cy, float rx, float ry, uint32_t to
             const float t = std::clamp((y + 0.5f - (cy - ry)) / (2 * ry), 0.0f, 1.0f);
             c.Blend(x, y, gfx::Canvas::Mix(top, bottom, t), alpha * std::clamp(0.5f - d, 0.0f, 1.0f));
         }
+}
+
+// Under an icon: the game's own item slot is drawn there (the active GUI's GFX_GUI_MULTILISTVIEW_SLOT_48_CLOSED, a
+// game image: lootroll attaches it), 54 x 54 round the 48 px icon. This is what shows with no icon, and in the preview:
+// a stand-in in ndGUI's look (black, a 1 px teal edge; the game's Default skin has a blue-grey one instead).
+void Slot(gfx::Canvas& c, const RECT& icon)
+{
+    const int x0 = icon.left - 3, y0 = icon.top - 3, x1 = icon.right + 3, y1 = icon.bottom + 3;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x)
+            c.Blend(x, y, (x == x0 || y == y0 || x == x1 - 1 || y == y1 - 1) ? 0x4D8C92 : 0x000000, 1.0f);
 }
 
 // --- the icons -----------------------------------------------------------------------------------------------
@@ -311,7 +324,28 @@ namespace {
 // An icon drawn into `box`: painted aside, measured (what it covers), made smaller if it doesn't fit maxW x maxH,
 // and pasted centred in the box - so no icon reaches past it whatever its shape. With an edge colour (hovered), a
 // rim of it round the icon's own outline, under the icon.
+// Each state is drawn once and kept (pasting it is cheap; drawing it with its rim took most of a row's repaint).
+constexpr int kFitPad = 8; // room round the box for the rim
+std::map<std::string, gfx::Canvas> g_fitted; // the icon and its rim, the box at (kFitPad, kFitPad)
+
+void DrawIconFit(gfx::Canvas& c, Kind kind, const RECT& box, float size, float maxW, float maxH, bool hot, float dy, uint32_t edgeRgb);
+
 void PaintIconFit(gfx::Canvas& c, Kind kind, const RECT& box, float size, float maxW, float maxH, bool hot, float dy, uint32_t edgeRgb = 0)
+{
+    const int bw = box.right - box.left, bh = box.bottom - box.top;
+    char key[160];
+    sprintf_s(key, "%d|%.2f|%.2f|%.2f|%d|%.1f|%08X|%d|%d", static_cast<int>(kind), size, maxW, maxH, hot ? 1 : 0, dy, edgeRgb, bw, bh);
+    auto it = g_fitted.find(key);
+    if (it == g_fitted.end()) {
+        gfx::Canvas f;
+        f.Reset(bw + 2 * kFitPad, bh + 2 * kFitPad);
+        DrawIconFit(f, kind, RECT{kFitPad, kFitPad, kFitPad + bw, kFitPad + bh}, size, maxW, maxH, hot, dy, edgeRgb);
+        it = g_fitted.emplace(key, std::move(f)).first;
+    }
+    c.Paste(it->second, box.left - kFitPad, box.top - kFitPad);
+}
+
+void DrawIconFit(gfx::Canvas& c, Kind kind, const RECT& box, float size, float maxW, float maxH, bool hot, float dy, uint32_t edgeRgb)
 {
     for (int pass = 0; pass < 2; ++pass) {
         gfx::Canvas t;
@@ -382,6 +416,11 @@ void PaintIconFit(gfx::Canvas& c, Kind kind, const RECT& box, float size, float 
 
 // --- a roll's row ---
 
+RECT SlotRect(const RECT& icon)
+{
+    return RECT{icon.left - 3, icon.top - 3, icon.right + 3, icon.bottom + 3};
+}
+
 RECT IconRect()
 {
     const int y = (kH - kIcon) / 2;
@@ -401,15 +440,25 @@ RECT ButtonRect(int i, const std::vector<std::wstring>& buttons)
 RECT BarRect(const std::vector<std::wstring>& buttons)
 {
     const int bezel = frame::Bezel(kFrameScale) + 1;
-    const int right = (buttons.empty() ? kW - kPad : ButtonsLeft(buttons) - 10) - kTimeW - bezel;
+    const int right = (buttons.empty() ? kW - kPad : ButtonsLeft(buttons) - 10) - bezel;
     const int y = kLine2Y + (kLine2H - kBarH) / 2;
     return RECT{kTextX + bezel, y, right, y + kBarH};
 }
 
 RECT TickRect(const std::vector<std::wstring>& buttons)
 {
-    const RECT br = BarRect(buttons);
-    return RECT{br.left, kLine2Y, br.right + frame::Bezel(kFrameScale) + 6 + kTimeW, kLine2Y + kLine2H};
+    return BarRect(buttons);
+}
+
+RECT ChoicesRect(const std::vector<std::wstring>& buttons)
+{
+    RECT u{kW, kH, 0, 0};
+    for (int i = 0; i < std::min(static_cast<int>(buttons.size()), kMaxButtons); ++i) {
+        const RECT r = ButtonRect(i, buttons);
+        u.left = std::min(u.left, r.left), u.top = std::min(u.top, r.top);
+        u.right = std::max(u.right, r.right), u.bottom = std::max(u.bottom, r.bottom);
+    }
+    return u.right > u.left ? u : RECT{0, 0, 0, 0};
 }
 
 int ButtonAt(int x, int y, const std::vector<std::wstring>& buttons)
@@ -422,25 +471,17 @@ int ButtonAt(int x, int y, const std::vector<std::wstring>& buttons)
     return -1;
 }
 
-void PaintRow(gfx::Canvas& c, const RowView& v)
+void PaintRowBase(gfx::Canvas& c, const RowView& v)
 {
     EnsureFonts();
     frame::PaintFrame(c, kFrameScale);
 
-    // The icon's box: a 1 px edge in the item's colour round a clear square (the game's icon goes there).
+    // The icon in an inventory slot (a "?" in it with no icon).
     const RECT ir = IconRect();
-    const uint32_t edge = v.nameRgb ? (v.nameRgb & 0xFFFFFF) : kIconEdge;
-    for (int y = ir.top - 2; y < ir.bottom + 2; ++y)
-        for (int x = ir.left - 2; x < ir.right + 2; ++x) {
-            const bool outer = y == ir.top - 2 || y == ir.bottom + 1 || x == ir.left - 2 || x == ir.right + 1;
-            c.Blend(x, y, outer ? 0x050607 : edge, 1.0f);
-        }
-    if (!v.hasIcon) { // a stand-in: dark, a question mark
-        for (int y = ir.top; y < ir.bottom; ++y)
-            for (int x = ir.left; x < ir.right; ++x)
-                c.Blend(x, y, gfx::Canvas::Mix(0x1E2226, 0x111316, (y - ir.top) / static_cast<float>(kIcon)), 1.0f);
+    Slot(c, ir);
+    if (!v.hasIcon) {
         const float qw = Width(kFontName, L"?");
-        Text(c, kFontName, L"?", ir.left + static_cast<int>((kIcon - qw) * 0.5f), ir.top, kIcon, 0x6A6F74);
+        Text(c, kFontName, L"?", ir.left + static_cast<int>((kIcon - qw) * 0.5f), ir.top, kIcon, 0x4D8C92);
     }
 
     // The name line: the name in its colour, its QL, a tag on the right.
@@ -460,9 +501,13 @@ void PaintRow(gfx::Canvas& c, const RowView& v)
     // The timer bar's bezel (its inside: PaintBar).
     const RECT br = BarRect(v.buttons);
     frame::BarBezel(c, br.left, br.top, br.right - br.left, br.bottom - br.top, kFrameScale);
+    Harden(c, RECT{0, 0, c.w, c.h});
+}
 
-    // The choices: Need / Greed / Pass bare icons (hovered: lit, a little bigger, a soft light in its colour behind it),
-    // any other a word in a button.
+void PaintChoices(gfx::Canvas& c, const RowView& v)
+{
+    EnsureFonts();
+    // Need / Greed / Pass bare icons (hovered: lit, a rim round its outline), any other a word in a button.
     const int n = std::min(static_cast<int>(v.buttons.size()), kMaxButtons);
     for (int i = 0; i < n; ++i) {
         const std::wstring& label = v.buttons[static_cast<size_t>(i)];
@@ -491,13 +536,31 @@ void PaintRow(gfx::Canvas& c, const RowView& v)
         Text(c, kFontButton, text, r.left + static_cast<int>(std::lround((kButtonW - lw) * 0.5f)), r.top + (pressed ? 1 : 0), kLine2H,
              gfx::Canvas::Mix(accent, 0xFFFFFF, hover ? 0.55f : 0.35f), true);
     }
-
-    Harden(c, RECT{0, 0, c.w, c.h});
-    if (v.hasIcon)
-        Clear(c, ir); // (the game's icon)
+    Harden(c, ChoicesRect(v.buttons));
 }
 
-void PaintBar(gfx::Canvas& c, const std::vector<std::wstring>& buttons, float fraction, int secondsLeft)
+void WarmUp()
+{
+    RowView v;
+    v.buttons = {L"Need", L"Greed", L"Pass"};
+    gfx::Canvas c;
+    c.Reset(kW, kH);
+    for (int i = -1; i < 3; ++i) {
+        v.hover = i;
+        v.pressed = -1;
+        PaintChoices(c, v);
+        v.pressed = i;
+        PaintChoices(c, v);
+    }
+}
+
+void PaintRow(gfx::Canvas& c, const RowView& v)
+{
+    PaintRowBase(c, v);
+    PaintChoices(c, v);
+}
+
+void PaintBar(gfx::Canvas& c, const std::vector<std::wstring>& buttons, float fraction)
 {
     EnsureFonts();
     const RECT br = BarRect(buttons);
@@ -508,13 +571,8 @@ void PaintBar(gfx::Canvas& c, const std::vector<std::wstring>& buttons, float fr
     // Gold, going orange and then red as the time runs out.
     const uint32_t rgb = f > 0.5f ? 0xE8C547 : f > 0.2f ? gfx::Canvas::Mix(0xF08C3C, 0xE8C547, (f - 0.2f) / 0.3f)
                                                         : gfx::Canvas::Mix(0xE0503C, 0xF08C3C, f / 0.2f);
-    c.Paste(frame::BarBody(w, h, f, rgb), br.left, br.top);
-    // The time left, right of the bar's bezel (on the panel: PaintBar paints on a copy of the row PaintRow painted).
-    const int s = std::max(0, secondsLeft);
-    wchar_t time[16];
-    swprintf_s(time, L"%d:%02d", s / 60, s % 60);
-    Text(c, kFontButton, time, br.right + frame::Bezel(kFrameScale) + 6, kLine2Y, kLine2H, f > 0.2f ? 0xD2D6DA : 0xFF7A6B);
-    Harden(c, TickRect(buttons));
+    c.Paste(frame::BarBody(w, h, f, rgb), br.left, br.top); // (opaque: all of the bar's inside, whatever was there)
+    Harden(c, br);
 }
 
 // --- the results list ---
@@ -551,32 +609,28 @@ RECT ResultsCloseRect()
     return RECT{kResW - 34, 8, kResW - 12, 30};
 }
 
+void PaintClose(gfx::Canvas& c, bool hover)
+{
+    const RECT x = ResultsCloseRect();
+    const float xc = (x.left + x.right) * 0.5f, yc = (x.top + x.bottom) * 0.5f, xr = 5.0f;
+    const uint32_t xrgb = hover ? 0xFFFFFF : 0x8A96A2;
+    c.Line(xc - xr, yc - xr, xc + xr, yc + xr, 2.0f, xrgb, 1.0f);
+    c.Line(xc - xr, yc + xr, xc + xr, yc - xr, 2.0f, xrgb, 1.0f);
+    Harden(c, x);
+}
+
 void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover)
 {
     EnsureFonts();
     frame::PaintFrame(c, kFrameScale);
     Text(c, kFontName, L"Loot Rolls", 14, 9, 24, frame::kTealRgb);
-    // The close button: an X.
-    const RECT x = ResultsCloseRect();
-    const float xc = (x.left + x.right) * 0.5f, yc = (x.top + x.bottom) * 0.5f, xr = 5.0f;
-    const uint32_t xrgb = closeHover ? 0xFFFFFF : 0x8A96A2;
-    c.Line(xc - xr, yc - xr, xc + xr, yc + xr, 2.0f, xrgb, 1.0f);
-    c.Line(xc - xr, yc + xr, xc + xr, yc - xr, 2.0f, xrgb, 1.0f);
+    PaintClose(c, closeHover);
 
     int y = kResHead;
     for (size_t i = 0; i < v.size(); ++i) {
         const ResultView& r = v[i];
         const RECT ir = ResultIconRect(v, i);
-        const uint32_t edge = r.nameRgb ? (r.nameRgb & 0xFFFFFF) : kIconEdge;
-        for (int yy = ir.top - 2; yy < ir.bottom + 2; ++yy)
-            for (int xx = ir.left - 2; xx < ir.right + 2; ++xx) {
-                const bool outer = yy == ir.top - 2 || yy == ir.bottom + 1 || xx == ir.left - 2 || xx == ir.right + 1;
-                c.Blend(xx, yy, outer ? 0x050607 : edge, 1.0f);
-            }
-        if (!r.hasIcon)
-            for (int yy = ir.top; yy < ir.bottom; ++yy)
-                for (int xx = ir.left; xx < ir.right; ++xx)
-                    c.Blend(xx, yy, gfx::Canvas::Mix(0x1E2226, 0x111316, (yy - ir.top) / static_cast<float>(kResIcon)), 1.0f);
+        Slot(c, ir);
         const int nameX = ir.right + 10;
         const std::wstring ql = r.ql > 0 ? L"  QL " + std::to_wstring(r.ql) : L"";
         const float room = static_cast<float>(kResW - 14 - nameX) - Width(kFontButton, ql);
@@ -607,9 +661,6 @@ void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHo
         y += kResGap;
     }
     Harden(c, RECT{0, 0, c.w, c.h});
-    for (size_t i = 0; i < v.size(); ++i)
-        if (v[i].hasIcon)
-            Clear(c, ResultIconRect(v, i));
 }
 
 } // namespace prk::lootroll::paint

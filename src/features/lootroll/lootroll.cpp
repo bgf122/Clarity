@@ -63,6 +63,10 @@ constexpr int kDefaultSeconds = 60;    // a page that doesn't say how long
 constexpr size_t kMaxResults = 10;     // kept for the list
 constexpr size_t kAutoResults = 4;     // shown when it opens by itself
 constexpr DWORD kResultsShowMs = 20000;
+// The game's item slot (GFX_GUI_MULTILISTVIEW_SLOT_48_CLOSED: AFCM.dll's table of GUI image names, which the active
+// GUI's Graphics.uvgi resolves - so it's that GUI's own, e.g. ndGUI's) put under each icon: attached before the icon,
+// so the icon is drawn first and the slot fills its clear pixels (gui::AttachImage).
+constexpr int kSlotImage = 0x11D;
 constexpr unsigned kFrontFlags = (gui::kWindowFlags & ~gui::kWindowBack) | gui::kWindowFront; // over the other windows
 
 std::wstring Widen(const std::string& s) // the game's text is Latin-1
@@ -132,14 +136,58 @@ std::map<std::string, Known> g_known; // by the item's text
 struct Slot {
     gui::Surface surf{"loot row", 512, 128};
     uint32_t serial = 0;      // the row it was painted for
-    std::string baseState;    // what the base shows (row, hover, pressed)
+    std::string baseState;    // what the row shows (which row, its icon)
+    std::string choiceState;  // what its choices show (hover, pressed)
     std::string tickState;    // what the bar shows
-    gfx::Canvas base;         // the row without its bar's inside
+    gfx::Canvas clean;        // the row without its choices (a hover paints them again over a copy of their part)
+    gfx::Canvas shown;        // what was last sent
     void* icon = nullptr;
+    void* slotImage = nullptr; // the game's item slot under it
     void* iconWindow = nullptr;
     uint32_t iconFor = 0;     // the row's serial the icon is for
 };
 std::vector<std::unique_ptr<Slot>> g_slots;
+
+// The part `r` of `from` into `to` (same size).
+void CopyPart(const gfx::Canvas& from, gfx::Canvas& to, const RECT& r)
+{
+    for (int y = std::max(0, static_cast<int>(r.top)); y < std::min(to.h, static_cast<int>(r.bottom)); ++y) {
+        const size_t at = (static_cast<size_t>(y) * to.w + std::max(0, static_cast<int>(r.left))) * 4;
+        const size_t n = static_cast<size_t>(std::max(0, std::min(to.w, static_cast<int>(r.right)) - std::max(0, static_cast<int>(r.left)))) * 4;
+        std::copy(from.px.begin() + static_cast<std::ptrdiff_t>(at), from.px.begin() + static_cast<std::ptrdiff_t>(at + n),
+                  to.px.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+}
+
+void Grow(RECT& u, const RECT& r)
+{
+    if (r.right <= r.left)
+        return;
+    if (u.right <= u.left) {
+        u = r;
+        return;
+    }
+    u.left = std::min(u.left, r.left), u.top = std::min(u.top, r.top);
+    u.right = std::max(u.right, r.right), u.bottom = std::max(u.bottom, r.bottom);
+}
+
+// The game's slot under an icon, then the icon (in that order: the icon is drawn first). Both null if there's no icon.
+void AttachIcon(void* view, int icon, const RECT& ir, float k, void** slotOut, void** iconOut)
+{
+    *slotOut = *iconOut = nullptr;
+    if (icon <= 0)
+        return;
+    void* img = gui::LoadImage(icon, true);
+    if (!img)
+        return;
+    const RECT sr = lp::SlotRect(ir);
+    if (void* slot = gui::LoadImage(kSlotImage, false)) {
+        gui::AttachImage(view, slot, gui::Rect{sr.left * k, sr.top * k, sr.right * k - 1.0f, sr.bottom * k - 1.0f});
+        *slotOut = slot;
+    }
+    gui::AttachImage(view, img, gui::Rect{ir.left * k, ir.top * k, ir.right * k - 1.0f, ir.bottom * k - 1.0f});
+    *iconOut = img;
+}
 
 uint32_t g_hoverSerial = 0; // the row under the mouse (its serial) and its button there
 int g_hoverButton = -1;
@@ -323,7 +371,7 @@ void UpdateRows(const gui::Point& screen, float k, DWORD now)
         if (!gui::Ensure(s.surf, lp::kW, lp::kH, k))
             continue;
         if (s.surf.window != s.iconWindow) { // (a new window: the old one's view owned the icon)
-            s.icon = nullptr;
+            s.icon = s.slotImage = nullptr;
             s.iconFor = 0;
             s.iconWindow = s.surf.window;
             s.baseState.clear();
@@ -338,49 +386,58 @@ void UpdateRows(const gui::Point& screen, float k, DWORD now)
         const std::vector<std::wstring> labels = Labels(r);
         const int hover = g_hoverSerial == r.serial ? g_hoverButton : -1;
         const int pressed = g_pressSerial == r.serial && hover == g_pressButton ? g_pressButton : -1;
-        const std::string baseState = std::to_string(r.serial) + "|" + std::to_string(hover) + "|" + std::to_string(pressed) + "|" +
-                                      std::to_string(icon > 0);
+        // Painted whole for a new row; after that a hover or press repaints just the choices (over a copy of the clean
+        // row's part there) and the time just the bar, and only what changed is sent (a whole row took ~25 ms).
+        lp::RowView v;
+        v.name = Widen(r.item.name.empty() ? r.item.text : r.item.name);
+        v.ql = r.item.ql;
+        v.nameRgb = r.item.rgb;
+        v.tag = r.nodrop ? L"NODROP" : r.test ? L"TEST" : L"";
+        v.buttons = labels;
+        v.hover = hover;
+        v.pressed = pressed;
+        v.hasIcon = icon > 0;
+        const std::string baseState = std::to_string(r.serial) + "|" + std::to_string(icon > 0);
+        const std::string choiceState = std::to_string(hover) + "|" + std::to_string(pressed);
         bool whole = false;
-        if (baseState != s.baseState) {
-            perf::Slow slow("loot row repaint");
-            lp::RowView v;
-            v.name = Widen(r.item.name.empty() ? r.item.text : r.item.name);
-            v.ql = r.item.ql;
-            v.nameRgb = r.item.rgb;
-            v.tag = r.nodrop ? L"NODROP" : r.test ? L"TEST" : L"";
-            v.buttons = labels;
-            v.hover = hover;
-            v.pressed = pressed;
-            v.hasIcon = icon > 0;
-            s.base.Reset(s.surf.w, s.surf.h);
-            lp::PaintRow(s.base, v);
+        RECT part{0, 0, 0, 0};
+        if (baseState != s.baseState || s.shown.w != s.surf.w || s.shown.h != s.surf.h) {
+            perf::Slow slow("loot row paint");
+            s.clean.Reset(s.surf.w, s.surf.h);
+            lp::PaintRowBase(s.clean, v);
+            s.shown = s.clean;
+            lp::PaintChoices(s.shown, v);
             s.baseState = baseState;
+            s.choiceState = choiceState;
             s.tickState.clear();
             whole = true;
+        } else if (choiceState != s.choiceState) {
+            perf::Slow slow("loot row choices");
+            const RECT cr = lp::ChoicesRect(labels);
+            CopyPart(s.clean, s.shown, cr);
+            lp::PaintChoices(s.shown, v);
+            s.choiceState = choiceState;
+            Grow(part, cr);
         }
         const DWORD left = r.totalMs - std::min(r.totalMs, now - r.start);
         const float fraction = r.totalMs ? static_cast<float>(left) / r.totalMs : 0.0f;
-        const int seconds = static_cast<int>((left + 999) / 1000);
         const RECT bar = lp::BarRect(labels);
-        const std::string tickState = std::to_string(std::lround(fraction * (bar.right - bar.left) * 2.0f)) + "|" + std::to_string(seconds);
+        const std::string tickState = std::to_string(std::lround(fraction * (bar.right - bar.left) * 2.0f));
         if (tickState != s.tickState) {
-            gfx::Canvas c = s.base;
-            lp::PaintBar(c, labels, fraction, seconds);
-            const RECT part = lp::TickRect(labels);
-            gui::Upload(s.surf, c, whole ? nullptr : &part);
+            lp::PaintBar(s.shown, labels, fraction);
             s.tickState = tickState;
+            Grow(part, lp::TickRect(labels));
         }
+        if (whole)
+            gui::Upload(s.surf, s.shown);
+        else if (part.right > part.left)
+            gui::Upload(s.surf, s.shown, &part);
         if (s.iconFor != r.serial) {
-            if (s.icon)
-                gui::DestroyImage(s.surf.view, s.icon);
-            s.icon = nullptr;
+            for (void* img : {s.icon, s.slotImage})
+                if (img)
+                    gui::DestroyImage(s.surf.view, img);
             s.iconFor = r.serial;
-            if (icon > 0)
-                if (void* img = gui::LoadImage(icon, true)) {
-                    const RECT ir = lp::IconRect();
-                    gui::AttachImage(s.surf.view, img, gui::Rect{ir.left * k, ir.top * k, ir.right * k - 1.0f, ir.bottom * k - 1.0f});
-                    s.icon = img;
-                }
+            AttachIcon(s.surf.view, icon, lp::IconRect(), k, &s.slotImage, &s.icon);
         }
         s.serial = r.serial;
     }
@@ -392,6 +449,8 @@ void UpdateRows(const gui::Point& screen, float k, DWORD now)
 struct List {
     gui::Surface surf{"loot results", 512, 1024};
     std::string state;
+    gfx::Canvas clean, shown; // painted with the X not hovered / what was last sent
+    bool closeShown = false;  // the X as sent
     std::vector<void*> icons;
     void* iconWindow = nullptr;
     std::string iconsFor;
@@ -475,14 +534,24 @@ void UpdateList(HWND hwnd, const gui::Point& screen, float k, DWORD now)
     gui::Show(g_list.surf, true);
     if (fresh)
         gui::WindowFront(g_list.surf.window);
-    const std::string state = std::to_string(g_resultsVersion) + "|" + std::to_string(views.size()) + "|" + std::to_string(g_closeHover);
-    if (state != g_list.state) {
+    const std::string state = std::to_string(g_resultsVersion) + "|" + std::to_string(views.size());
+    if (state != g_list.state || g_list.shown.w != g_list.surf.w || g_list.shown.h != g_list.surf.h) {
         perf::Slow slow("loot list repaint");
-        gfx::Canvas c;
-        c.Reset(g_list.surf.w, g_list.surf.h);
-        lp::PaintResults(c, views, g_closeHover);
-        gui::Upload(g_list.surf, c);
+        g_list.clean.Reset(g_list.surf.w, g_list.surf.h);
+        lp::PaintResults(g_list.clean, views, false);
+        g_list.shown = g_list.clean;
+        if (g_closeHover)
+            lp::PaintClose(g_list.shown, true);
+        g_list.closeShown = g_closeHover;
+        gui::Upload(g_list.surf, g_list.shown);
         g_list.state = state;
+    } else if (g_closeHover != g_list.closeShown) { // the X alone
+        const RECT xr = lp::ResultsCloseRect();
+        CopyPart(g_list.clean, g_list.shown, xr);
+        if (g_closeHover)
+            lp::PaintClose(g_list.shown, true);
+        g_list.closeShown = g_closeHover;
+        gui::Upload(g_list.surf, g_list.shown, &xr);
     }
     std::string iconsFor = std::to_string(g_resultsVersion) + "|" + std::to_string(views.size());
     if (iconsFor != g_list.iconsFor) {
@@ -491,14 +560,12 @@ void UpdateList(HWND hwnd, const gui::Point& screen, float k, DWORD now)
         g_list.icons.clear();
         g_list.iconsFor = iconsFor;
         for (size_t i = 0; i < views.size(); ++i) {
-            const int icon = IconOfIds(g_results[i].item.lowId, g_results[i].item.highId);
-            if (icon <= 0)
-                continue;
-            if (void* img = gui::LoadImage(icon, true)) {
-                const RECT ir = lp::ResultIconRect(views, i);
-                gui::AttachImage(g_list.surf.view, img, gui::Rect{ir.left * k, ir.top * k, ir.right * k - 1.0f, ir.bottom * k - 1.0f});
-                g_list.icons.push_back(img);
-            }
+            void *slot = nullptr, *img = nullptr;
+            AttachIcon(g_list.surf.view, IconOfIds(g_results[i].item.lowId, g_results[i].item.highId), lp::ResultIconRect(views, i), k,
+                       &slot, &img);
+            for (void* p : {slot, img})
+                if (p)
+                    g_list.icons.push_back(p);
         }
     }
 }
@@ -592,13 +659,13 @@ void ShowTest()
     // As the server's pages look (the links' commands for a slot that isn't there: test rows say nothing anyway).
     const char* roll =
         "Testbot opened Remains of a Test Dummy. Rolling 2 items for the team (180s). <a href=\"text://Team loot: Remains of a Test "
-        "Dummy<br><br>QL 1 Nanobot Infusion Device<br><a href='chatcmd:///say .need 901'>[Need]</a>   <a href='chatcmd:///say .greed "
+        "Dummy<br><br><a href='itemref://209284/209284/1'>QL 1 Nanobot Infusion Device</a><br><a href='chatcmd:///say .need 901'>[Need]</a>   <a href='chatcmd:///say .greed "
         "901'>[Greed]</a>   <a href='chatcmd:///say .pass 901'>[Pass]</a><br><br>QL 200 Kyr'Ozch Data Core<br><a href='chatcmd:///say "
         ".need 902'>[Need]</a>   <a href='chatcmd:///say .greed 902'>[Greed]</a>   <a href='chatcmd:///say .pass 902'>[Pass]</a><br><br>"
         "Choose within 180 seconds. No choice counts as Pass.\">[Choose]</a>";
     const char* nodrop =
         "QL 1 Nanobot Infusion Device is NODROP, so it is yours to take, release or forfeit (60s). <a href=\"text://You won a NODROP "
-        "item<br><br>QL 1 Nanobot Infusion Device<br><br><a href='chatcmd:///say .take 903'>[Take]</a> It goes into your "
+        "item<br><br><a href='itemref://209284/209284/1'>QL 1 Nanobot Infusion Device</a><br><br><a href='chatcmd:///say .take 903'>[Take]</a> It goes into your "
         "inventory.<br><a href='chatcmd:///say .release 903'>[Release]</a> It stays on the remains, free to loot.<br><a "
         "href='chatcmd:///say .forfeit 903'>[Forfeit]</a> It passes to the next highest roller.<br><br>Choose within 60 seconds, or "
         "you take it.\">[Choose]</a>";
@@ -661,6 +728,11 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
             return false;
         if (!g_rows.empty() || !g_slots.empty() || g_listOpen || g_list.surf.window)
             Update(hwnd);
+        else if (static bool warmed = false; !warmed && gui::InGame()) { // (once, before any roll: see lp::WarmUp)
+            warmed = true;
+            perf::Slow slow("loot icons warm-up");
+            lp::WarmUp();
+        }
         *result = 0;
         return true;
     case WM_MOUSEMOVE: {

@@ -83,6 +83,10 @@ void* LoadImage(int id, bool icon);
 // Shown in the view at dst (view coords). leftHalf: only the image's left half, when it's twice as wide as
 // high - a nano's icon is two side by side (the left one normal, the right one dimmed: the NCU window cuts
 // between them to show the time left, ItemIconView_c GUI 0x1003EFE6).
+// It goes at the end of the view's surfaces (View::AddRenderSurface(surface, true)), and View::_CallRender gives
+// the last the lowest key: it's drawn before the view's painted texture (added earlier). At a pixel what's drawn
+// first stays (GUI depth, CLAUDE.md), so a texture can be opaque under the image and fills just its clear pixels.
+// (Put at the start instead, the texture was drawn first and covered the icon.)
 void AttachImage(void* view, void* image, const Rect& dst, bool leftHalf = false);
 void DestroyImage(void* view, void* image);           // detached and deleted
 Rect ImageSource(void* image);                        // the part of the texture it shows (its source frame)

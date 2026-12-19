@@ -244,10 +244,6 @@ const char kDefaultIni[] =
     "Opacity=1\n"
     "; Zoom: 1 = the game's own map scale (0.75-1.5); the + / - buttons on the map change it by 0.25\n"
     "Zoom=1\n"
-    "; 0 = the local map, 1 = the planet map (the layers button on the map switches)\n"
-    "Layer=0\n"
-    "; The planet map's level (+ / - on the planet map step them): -1 = the most detailed\n"
-    "PlanetLevel=-1\n"
     "; Where it is (saved when you drag it); -1 = the top-right corner\n"
     "X=-1\n"
     "Y=-1\n"
@@ -667,8 +663,6 @@ void LoadConfig()
         m.shown = ReadFloat(L"Minimap", L"Shown", dm.shown) != 0.0f;
         m.size = std::clamp(ReadFloat(L"Minimap", L"Size", dm.size), 80.0f, 600.0f);
         m.opacity = std::clamp(ReadFloat(L"Minimap", L"Opacity", dm.opacity), 0.2f, 1.0f);
-        m.layer = std::clamp(static_cast<int>(ReadFloat(L"Minimap", L"Layer", static_cast<float>(dm.layer))), 0, 1);
-        m.planetLevel = static_cast<int>(ReadFloat(L"Minimap", L"PlanetLevel", static_cast<float>(dm.planetLevel)));
         m.zoom = std::clamp(ReadFloat(L"Minimap", L"Zoom", dm.zoom), 0.75f, 1.5f);
         m.x = ReadFloat(L"Minimap", L"X", dm.x);
         m.y = ReadFloat(L"Minimap", L"Y", dm.y);

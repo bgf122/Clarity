@@ -171,8 +171,6 @@ struct MinimapConfig {
     bool shown = true;       // shown or hidden (the game's map button / key switches)
     float size = 200.0f;     // the map's diameter, pixels (80-600)
     float opacity = 1.0f;    // the map and its frame (0.2-1)
-    int layer = 0;           // 0 the local map, 1 the planet map (the button on the frame switches)
-    int planetLevel = -1;    // the planet layer's map level (+ / - there step them); -1 = the most detailed
     float zoom = 1.0f;       // 1 = the game's local map scale (0.75-1.5); the + / - buttons change it
     float x = -1.0f, y = -1.0f; // the window's top-left (GUI units), saved when dragged; -1 = the top-right corner
 };

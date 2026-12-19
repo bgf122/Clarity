@@ -32,16 +32,23 @@ struct RowView {
 };
 
 RECT IconRect();
+RECT SlotRect(const RECT& icon); // the game's item slot round an icon (54 x 54)
 // The choices' places (right / bottom exclusive): an icon's is its hit area.
 RECT ButtonRect(int i, const std::vector<std::wstring>& buttons);
 RECT BarRect(const std::vector<std::wstring>& buttons);  // the bar's inside (the bezel round it)
-RECT TickRect(const std::vector<std::wstring>& buttons); // what PaintBar changes: the bar's inside and the time right of it
+RECT TickRect(const std::vector<std::wstring>& buttons); // what PaintBar changes: the bar's inside
+RECT ChoicesRect(const std::vector<std::wstring>& buttons); // what PaintChoices changes
 int ButtonAt(int x, int y, const std::vector<std::wstring>& buttons); // -1: none
 
-// The row without its bar's inside (kept; each tick pastes the bar over a copy).
-void PaintRow(gfx::Canvas& c, const RowView& v);
-// The bar's inside: the part of the time left (0..1), and the time ("2:45") beside it.
-void PaintBar(gfx::Canvas& c, const std::vector<std::wstring>& buttons, float fraction, int secondsLeft);
+// The row without its choices or its bar's inside (kept: a hover paints the choices over a copy of its ChoicesRect).
+void PaintRowBase(gfx::Canvas& c, const RowView& v);
+// The choices (hovered / pressed as v says), over what PaintRowBase painted there.
+void PaintChoices(gfx::Canvas& c, const RowView& v);
+void PaintRow(gfx::Canvas& c, const RowView& v); // both
+// Draws every choice icon in every state once (kept), so the first hover doesn't wait for it (~10 ms each).
+void WarmUp();
+// The bar's inside: the part of the time left (0..1); all of BarRect, opaque, whatever was there.
+void PaintBar(gfx::Canvas& c, const std::vector<std::wstring>& buttons, float fraction);
 
 // --- the results list ---
 
@@ -66,6 +73,8 @@ int ResultsHeight(const std::vector<ResultView>& v);
 RECT ResultIconRect(const std::vector<ResultView>& v, size_t i);
 RECT ResultsCloseRect();
 void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover);
+// The X alone (ResultsCloseRect), over what PaintResults painted there with it not hovered.
+void PaintClose(gfx::Canvas& c, bool hover);
 
 // The icons on their own (for the preview): centred on (cx, cy), `size` pixels.
 void PaintChoiceIcon(gfx::Canvas& c, Kind kind, float cx, float cy, float size, bool hot);

@@ -645,12 +645,13 @@ void LootScene(const std::wstring& path)
         Canvas row;
         row.Reset(lp::kW, lp::kH);
         lp::PaintRow(row, rows[i].v);
-        lp::PaintBar(row, rows[i].v.buttons, rows[i].fraction, rows[i].seconds);
+        lp::PaintBar(row, rows[i].v.buttons, rows[i].fraction);
         const int y = top + static_cast<int>(i) * (lp::kH + gap);
         c.Paste(row, pad, y);
         if (rows[i].v.hasIcon) {
             const RECT r = lp::IconRect();
-            FakeIcon(c, pad + r.left, y + r.top, lp::kIcon, kIconRgb[(i * 3 + 2) % 10]);
+            // (item icons have clear margins round their art: the slot shows there)
+            FakeIcon(c, pad + r.left + 7, y + r.top + 7, lp::kIcon - 14, kIconRgb[(i * 3 + 2) % 10], 0, false);
         }
     }
     Canvas res;
@@ -660,7 +661,7 @@ void LootScene(const std::wstring& path)
     c.Paste(res, rx, top);
     for (size_t i = 0; i < results.size(); ++i) {
         const RECT r = lp::ResultIconRect(results, i);
-        FakeIcon(c, rx + r.left, top + r.top, r.right - r.left, kIconRgb[(i * 5 + 1) % 10]);
+        FakeIcon(c, rx + r.left + 7, top + r.top + 7, r.right - r.left - 14, kIconRgb[(i * 5 + 1) % 10], 0, false);
     }
     if (!SavePng(c, path))
         fwprintf(stderr, L"couldn't write %ls\n", path.c_str());

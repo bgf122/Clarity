@@ -631,7 +631,7 @@ void LootScene(const std::wstring& path)
     results[1].lines = {{L"Megavoltz", lp::kNeed, 76, true}, {L"You", lp::kNeed, 48, false, true}, {L"Virtuelle", lp::kGreed, 14},
                         {L"Goldbeam", lp::kPass, 0}};
     const int pad = 16, gap = 4, top = 70;
-    const int resH = lp::ResultsHeight(results);
+    const int resH = std::min(lp::ResultsHeight(results), lp::kResMaxH);
     Canvas c;
     c.Reset(lp::kW + lp::kResW + 3 * pad, top + std::max(static_cast<int>(rows.size()) * (lp::kH + gap), resH) + pad);
     for (int y = 0; y < c.h; ++y)
@@ -656,17 +656,16 @@ void LootScene(const std::wstring& path)
     }
     Canvas res;
     res.Reset(lp::kResW, resH);
-    lp::ResultsScroll scroll; // (as if 5 results were kept and the list scrolled one down)
-    scroll.first = 1;
-    scroll.last = 3;
-    scroll.shown = 2;
-    scroll.total = 5;
-    lp::PaintResults(res, results, false, &scroll);
+    const int resOffset = 40; // (scrolled a little: the first result's top hidden under the heading)
+    lp::PaintResults(res, results, false, resOffset);
     const int rx = pad * 2 + lp::kW;
     c.Paste(res, rx, top);
-    for (size_t i = 0; i < results.size(); ++i) {
-        const RECT r = lp::ResultIconRect(results, i);
-        FakeIcon(c, rx + r.left + 7, top + r.top + 7, r.right - r.left - 14, kIconRgb[(i * 5 + 1) % 10], 0, false);
+    const RECT body = lp::ResultsBody(resH);
+    int iy = body.top - resOffset;
+    for (size_t i = 0; i < results.size(); iy += lp::ResultItemHeight(results[i++])) {
+        const RECT r = lp::ResultIconRect(iy);
+        if (r.top >= body.top && r.bottom <= body.bottom) // (in game a cut icon shows its part; not drawn here)
+            FakeIcon(c, rx + r.left + 7, top + r.top + 7, r.right - r.left - 14, kIconRgb[(i * 5 + 1) % 10], 0, false);
     }
     if (!SavePng(c, path))
         fwprintf(stderr, L"couldn't write %ls\n", path.c_str());

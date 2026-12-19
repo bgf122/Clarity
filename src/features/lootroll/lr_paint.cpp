@@ -580,28 +580,65 @@ void PaintBar(gfx::Canvas& c, const std::vector<std::wstring>& buttons, float fr
 namespace {
 
 constexpr int kResScrollX = 10, kResScrollW = 4; // the scrollbar: kResScrollX in from the right edge
-constexpr int kResHead = 36, kResItemH = 56, kResLineH = 22, kResGap = 8, kResIcon = 48;
+constexpr int kResFoot = 6;                      // under the results, above the frame's bottom
+constexpr int kResItemH = 56, kResLineH = 22, kResGap = 8, kResIcon = 48;
 
-int ItemHeight(const ResultView& r)
+// One result, its top at y.
+void PaintResult(gfx::Canvas& c, const ResultView& r, int y, int bandRight)
 {
-    return kResItemH + std::min(static_cast<int>(r.lines.size()), kResMaxLines) * kResLineH + kResGap;
+    const RECT ir = ResultIconRect(y);
+    Slot(c, ir);
+    const int nameX = ir.right + 10;
+    const std::wstring ql = r.ql > 0 ? L"  QL " + std::to_wstring(r.ql) : L"";
+    const float room = static_cast<float>(kResW - 14 - nameX) - Width(kFontButton, ql);
+    const float nw = Text(c, kFontName, Fit(kFontName, r.name, room), nameX, y + 4, kResIcon, r.nameRgb ? r.nameRgb & 0xFFFFFF : 0x8FC1FF);
+    Text(c, kFontButton, ql, nameX + static_cast<int>(std::ceil(nw)), y + 5, kResIcon, kQlRgb);
+    y += kResItemH;
+    const int lines = std::min(static_cast<int>(r.lines.size()), kResMaxLines);
+    for (int n = 0; n < lines; ++n) {
+        const ResultLine& l = r.lines[static_cast<size_t>(n)];
+        if (n % 2 == 0)
+            for (int yy = y; yy < y + kResLineH; ++yy)
+                for (int xx = 10; xx < bandRight; ++xx)
+                    c.Blend(xx, yy, 0xFFFFFF, 0.035f);
+        if (l.won) { // a gold tick
+            c.Line(16.0f, y + 11.5f, 20.0f, y + 15.5f, 2.2f, 0xE8C547, 1.0f);
+            c.Line(20.0f, y + 15.5f, 27.0f, y + 6.5f, 2.2f, 0xE8C547, 1.0f);
+        }
+        Text(c, kFontText, Fit(kFontText, l.who, kResW - 34.0f - 90.0f), 34, y, kResLineH, l.won ? 0xFFD95A : l.you ? frame::kTealRgb : 0xE6E9EC);
+        if (l.kind != kOther)
+            PaintChoiceIcon(c, l.kind, kResW - 62.0f, y + kResLineH * 0.5f, 24.0f, false);
+        if (l.kind == kNeed || l.kind == kGreed) {
+            const std::wstring val = std::to_wstring(l.value);
+            const float vw = Width(kFontButton, val);
+            Text(c, kFontButton, val, kResW - 16 - static_cast<int>(std::ceil(vw)), y, kResLineH, KindRgb(l.kind));
+        }
+        y += kResLineH;
+    }
 }
 
 } // namespace
 
+int ResultItemHeight(const ResultView& r)
+{
+    return kResItemH + std::min(static_cast<int>(r.lines.size()), kResMaxLines) * kResLineH + kResGap;
+}
+
 int ResultsHeight(const std::vector<ResultView>& v)
 {
-    int h = kResHead + 6;
+    int h = kResHead + kResFoot;
     for (const ResultView& r : v)
-        h += ItemHeight(r);
+        h += ResultItemHeight(r);
     return h;
 }
 
-RECT ResultIconRect(const std::vector<ResultView>& v, size_t i)
+RECT ResultsBody(int h)
 {
-    int y = kResHead;
-    for (size_t j = 0; j < i && j < v.size(); ++j)
-        y += ItemHeight(v[j]);
+    return RECT{0, kResHead, kResW, h - kResFoot};
+}
+
+RECT ResultIconRect(int y)
+{
     return RECT{14, y + 4, 14 + kResIcon, y + 4 + kResIcon};
 }
 
@@ -620,53 +657,32 @@ void PaintClose(gfx::Canvas& c, bool hover)
     Harden(c, x);
 }
 
-void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover, const ResultsScroll* scroll)
+void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover, int offset)
 {
-    const int bandRight = scroll ? kResW - kResScrollX - 2 : kResW - 10;
     EnsureFonts();
     frame::PaintFrame(c, kFrameScale);
     Text(c, kFontName, L"Loot Rolls", 14, 9, 24, frame::kTealRgb);
     PaintClose(c, closeHover);
 
-    int y = kResHead;
-    for (size_t i = 0; i < v.size(); ++i) {
-        const ResultView& r = v[i];
-        const RECT ir = ResultIconRect(v, i);
-        Slot(c, ir);
-        const int nameX = ir.right + 10;
-        const std::wstring ql = r.ql > 0 ? L"  QL " + std::to_wstring(r.ql) : L"";
-        const float room = static_cast<float>(kResW - 14 - nameX) - Width(kFontButton, ql);
-        const float nw = Text(c, kFontName, Fit(kFontName, r.name, room), nameX, y + 4, kResIcon, r.nameRgb ? r.nameRgb & 0xFFFFFF : 0x8FC1FF);
-        Text(c, kFontButton, ql, nameX + static_cast<int>(std::ceil(nw)), y + 5, kResIcon, kQlRgb);
-        y += kResItemH;
-        const int lines = std::min(static_cast<int>(r.lines.size()), kResMaxLines);
-        for (int n = 0; n < lines; ++n) {
-            const ResultLine& l = r.lines[static_cast<size_t>(n)];
-            if (n % 2 == 0)
-                for (int yy = y; yy < y + kResLineH; ++yy)
-                    for (int xx = 10; xx < bandRight; ++xx)
-                        c.Blend(xx, yy, 0xFFFFFF, 0.035f);
-            if (l.won) { // a gold tick
-                c.Line(16.0f, y + 11.5f, 20.0f, y + 15.5f, 2.2f, 0xE8C547, 1.0f);
-                c.Line(20.0f, y + 15.5f, 27.0f, y + 6.5f, 2.2f, 0xE8C547, 1.0f);
-            }
-            Text(c, kFontText, Fit(kFontText, l.who, kResW - 34.0f - 90.0f), 34, y, kResLineH, l.won ? 0xFFD95A : l.you ? frame::kTealRgb : 0xE6E9EC);
-            if (l.kind != kOther)
-                PaintChoiceIcon(c, l.kind, kResW - 62.0f, y + kResLineH * 0.5f, 24.0f, false);
-            if (l.kind == kNeed || l.kind == kGreed) {
-                const std::wstring val = std::to_wstring(l.value);
-                const float vw = Width(kFontButton, val);
-                Text(c, kFontButton, val, kResW - 16 - static_cast<int>(std::ceil(vw)), y, kResLineH, KindRgb(l.kind));
-            }
-            y += kResLineH;
-        }
-        y += kResGap;
+    // The results on a canvas of the body's size, `offset` pixels scrolled: what overflows it isn't painted.
+    const RECT body = ResultsBody(c.h);
+    const int bodyH = body.bottom - body.top, content = ResultsHeight(v) - kResHead - kResFoot;
+    const bool scroll = content > bodyH;
+    gfx::Canvas b;
+    b.Reset(kResW, std::max(1, bodyH));
+    int y = -offset;
+    for (const ResultView& r : v) {
+        const int rh = ResultItemHeight(r);
+        if (y + rh > 0 && y < bodyH)
+            PaintResult(b, r, y, scroll ? kResW - kResScrollX - 2 : kResW - 10);
+        y += rh;
     }
+    c.Paste(b, body.left, body.top);
     if (scroll) { // the track, and the thumb over the part shown (as the /auras picker's)
         const int x0 = kResW - kResScrollX, x1 = x0 + kResScrollW;
-        const int top = kResHead + 2, h = c.h - top - static_cast<int>(frame::Cut(kFrameScale)) - 2, n = std::max(1, scroll->total);
-        const int barH = std::clamp(h * scroll->shown / n, 12, h);
-        const int barY = top + (h - barH) * scroll->first / std::max(1, scroll->last);
+        const int top = body.top + 2, h = c.h - top - static_cast<int>(frame::Cut(kFrameScale)) - 2;
+        const int barH = std::clamp(h * bodyH / content, 12, h);
+        const int barY = top + (h - barH) * offset / std::max(1, content - bodyH);
         for (int yy = top; yy < top + h; ++yy)
             for (int xx = x0; xx < x1; ++xx)
                 c.Blend(xx, yy, yy >= barY && yy < barY + barH ? 0x4A5563 : 0x161C24, 1.0f);

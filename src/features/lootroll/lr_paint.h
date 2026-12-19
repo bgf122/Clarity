@@ -68,16 +68,15 @@ struct ResultView {
     std::vector<ResultLine> lines;
 };
 
-constexpr int kResW = 300, kResMaxLines = 8;
-constexpr int kResMaxH = 480; // the list's most height: the newest results that fit (one always does: 42 + 240)
-int ResultsHeight(const std::vector<ResultView>& v);
-RECT ResultIconRect(const std::vector<ResultView>& v, size_t i);
+constexpr int kResW = 300, kResMaxLines = 8, kResHead = 36;
+constexpr int kResMaxH = 240; // the list's most height: what doesn't fit is hidden and scrolled to
+int ResultsHeight(const std::vector<ResultView>& v); // all of them (of none: the heading and the margin)
+int ResultItemHeight(const ResultView& r);           // one result's part of it
+RECT ResultsBody(int h);                             // where the results show in a list h high (overflow hidden)
+RECT ResultIconRect(int y);                          // the icon of the result whose top is at y (list pixels)
 RECT ResultsCloseRect();
-// Scrolled (more results than fit): `shown` of `total` from `first`, which goes up to `last`; a scrollbar on the right.
-struct ResultsScroll {
-    int first = 0, last = 0, shown = 0, total = 0;
-};
-void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover, const ResultsScroll* scroll = nullptr);
+// The list (the canvas' height), its results `offset` pixels scrolled; a scrollbar on the right when they don't fit.
+void PaintResults(gfx::Canvas& c, const std::vector<ResultView>& v, bool closeHover, int offset = 0);
 // The X alone (ResultsCloseRect), over what PaintResults painted there with it not hovered.
 void PaintClose(gfx::Canvas& c, bool hover);
 

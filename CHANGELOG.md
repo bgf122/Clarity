@@ -2,6 +2,12 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.33
+
+### Loot Rolls
+- **Keeps every roll since you started the game**, not just the last 10, even after switching characters. Scroll back through them with the mouse wheel.
+- **Smaller**: the list is shorter, and the part that doesn't fit is hidden and scrolls smoothly, instead of the list growing to fit whole results.
+
 ## 0.1.32
 
 ### Loot Rolls

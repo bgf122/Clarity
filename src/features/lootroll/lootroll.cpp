@@ -9,10 +9,10 @@
 // the time bar repainted on a copy of the row (lr_paint PaintBar) and sent alone (TickRect) when what it shows
 // changes. Windows are kept and reused for later rows (slot i shows the i-th row).
 //
-// The results ("Loot Rolls", as WoW's): one more painted window, the last results newest first, the items' icons on
-// it. At most lp::kResMaxH high: when the results don't fit, it stays that high and the mouse wheel over it scrolls
-// them a result at a time (g_listFirst, the top one shown). Only "/lootroll" opens it (again, or the X, closes it); a
-// result doesn't.
+// The results ("Loot Rolls", as WoW's): one more painted window, every result since the game started, newest first,
+// the items' icons on it. At most lp::kResMaxH high: what doesn't fit is hidden (painted cut at the body's edges, the
+// icons cut with their source frames) and the mouse wheel over it scrolls (g_listScroll, pixels). Only "/lootroll"
+// opens it (again, or the X, closes it); a result doesn't.
 #include "lootroll.h"
 
 #include "lr_paint.h"
@@ -59,9 +59,9 @@ constexpr uint32_t kRdbItem = 1000020; // an item's Identity type
 constexpr int kStatIcon = 79;
 constexpr int kMaxRows = 8;            // shown at once (more wait their turn)
 constexpr int kGap = 4;                // pixels between rows
+constexpr int kScrollStep = 44;        // the results list's scroll a wheel step (two roll lines)
 constexpr DWORD kSameLineMs = 3000;    // the same line again within this: another chat window printing it
 constexpr int kDefaultSeconds = 60;    // a page that doesn't say how long
-constexpr size_t kMaxResults = 10;     // kept for the list
 // The game's item slot (GFX_GUI_MULTILISTVIEW_SLOT_48_CLOSED: AFCM.dll's table of GUI image names, which the active
 // GUI's Graphics.uvgi resolves - so it's that GUI's own, e.g. ndGUI's) put under each icon: attached before the icon,
 // so the icon is drawn first and the slot fills its clear pixels (gui::AttachImage).
@@ -171,7 +171,23 @@ void Grow(RECT& u, const RECT& r)
 }
 
 // The game's slot under an icon, then the icon (in that order: the icon is drawn first). Both null if there's no icon.
-void AttachIcon(void* view, int icon, const RECT& ir, float k, void** slotOut, void** iconOut)
+// An image at r (pixels) in the view, cut to the rows of `clip` (the part outside isn't shown); false if none is in it.
+bool AttachClipped(void* view, void* img, const RECT& r, const RECT* clip, float k)
+{
+    const int top = clip ? std::max(r.top, clip->top) : r.top, bottom = clip ? std::min(r.bottom, clip->bottom) : r.bottom;
+    if (bottom <= top)
+        return false;
+    gui::AttachImage(view, img, gui::Rect{r.left * k, top * k, r.right * k - 1.0f, bottom * k - 1.0f});
+    if (top != r.top || bottom != r.bottom) { // the same rows of the image
+        const gui::Rect src = gui::ImageSource(img);
+        const float sh = src.bottom - src.top + 1.0f, rh = static_cast<float>(r.bottom - r.top);
+        gui::SetImageFrames(img, gui::Rect{src.left, src.top + (top - r.top) * sh / rh, src.right, src.top + (bottom - r.top) * sh / rh - 1.0f},
+                            gui::Rect{r.left * k, top * k, r.right * k - 1.0f, bottom * k - 1.0f});
+    }
+    return true;
+}
+
+void AttachIcon(void* view, int icon, const RECT& ir, float k, void** slotOut, void** iconOut, const RECT* clip = nullptr)
 {
     *slotOut = *iconOut = nullptr;
     if (icon <= 0)
@@ -179,13 +195,16 @@ void AttachIcon(void* view, int icon, const RECT& ir, float k, void** slotOut, v
     void* img = gui::LoadImage(icon, true);
     if (!img)
         return;
-    const RECT sr = lp::SlotRect(ir);
     if (void* slot = gui::LoadImage(kSlotImage, false)) {
-        gui::AttachImage(view, slot, gui::Rect{sr.left * k, sr.top * k, sr.right * k - 1.0f, sr.bottom * k - 1.0f});
-        *slotOut = slot;
+        if (AttachClipped(view, slot, lp::SlotRect(ir), clip, k))
+            *slotOut = slot;
+        else
+            gui::DestroyImage(nullptr, slot);
     }
-    gui::AttachImage(view, img, gui::Rect{ir.left * k, ir.top * k, ir.right * k - 1.0f, ir.bottom * k - 1.0f});
-    *iconOut = img;
+    if (AttachClipped(view, img, ir, clip, k))
+        *iconOut = img;
+    else
+        gui::DestroyImage(nullptr, img);
 }
 
 uint32_t g_hoverSerial = 0; // the row under the mouse (its serial) and its button there
@@ -254,10 +273,10 @@ struct ResultEntry {
     int ql = 0;
     Known item;
 };
-std::deque<ResultEntry> g_results; // newest first
+std::deque<ResultEntry> g_results; // newest first, every one since the game started
 uint32_t g_resultsVersion = 0;
 bool g_listOpen = false;
-int g_listFirst = 0; // the result at the list's top (scrolled with the wheel)
+int g_listScroll = 0; // pixels the results are scrolled (the wheel)
 
 void AddResult(const Result& result)
 {
@@ -273,9 +292,7 @@ void AddResult(const Result& result)
     if (auto it = g_known.find(result.item); it != g_known.end())
         e.item = it->second;
     g_results.push_front(std::move(e));
-    g_listFirst = 0; // (the newest at the top)
-    while (g_results.size() > kMaxResults)
-        g_results.pop_back();
+    g_listScroll = 0; // (the newest at the top)
     ++g_resultsVersion;
     if (Debug())
         Log("[lootroll] %s won %s (%zu rolls)", result.winner.c_str(), result.item.c_str(), result.rolls.size());
@@ -456,10 +473,22 @@ struct List {
 List g_list;
 bool g_closeHover = false;
 
-// Every result kept, newest first.
-std::vector<lp::ResultView> AllViews()
+// Every result kept, newest first, and each one's height on the list: made again only when the results change.
+struct AllResults {
+    std::vector<lp::ResultView> views;
+    std::vector<int> heights;
+    int sum = 0;
+    uint32_t version = ~0u;
+};
+AllResults g_all;
+
+const AllResults& AllViews()
 {
-    std::vector<lp::ResultView> out;
+    if (g_all.version == g_resultsVersion)
+        return g_all;
+    g_all = AllResults{};
+    g_all.version = g_resultsVersion;
+    std::vector<lp::ResultView>& out = g_all.views;
     for (const ResultEntry& e : g_results) {
         lp::ResultView v;
         v.name = Widen(e.name);
@@ -480,23 +509,11 @@ std::vector<lp::ResultView> AllViews()
         if (!winnerMarked) // (no lists in the line: the winner alone)
             v.lines.insert(v.lines.begin(), lp::ResultLine{Widen(e.result.winner), static_cast<lp::Kind>(e.result.kind), e.result.value, true,
                                                            e.result.winner == "You"});
-        out.push_back(v);
+        g_all.heights.push_back(lp::ResultItemHeight(v));
+        g_all.sum += g_all.heights.back();
+        out.push_back(std::move(v));
     }
-    return out;
-}
-
-// The results from `first` on that fit a list `h` high.
-std::vector<lp::ResultView> Slice(const std::vector<lp::ResultView>& all, size_t first, int h)
-{
-    std::vector<lp::ResultView> out;
-    for (size_t i = first; i < all.size(); ++i) {
-        out.push_back(all[i]);
-        if (lp::ResultsHeight(out) > h) {
-            out.pop_back();
-            break;
-        }
-    }
-    return out;
+    return g_all;
 }
 
 void UpdateList(const gui::Point& screen, float k)
@@ -505,21 +522,12 @@ void UpdateList(const gui::Point& screen, float k)
         gui::Show(g_list.surf, false);
         return;
     }
-    // As high as the results need, at most its most height, the texture and the screen; the results that don't fit
-    // are scrolled to.
-    const std::vector<lp::ResultView> all = AllViews();
-    const int h = std::min({lp::ResultsHeight(all), lp::kResMaxH, g_list.surf.texH, static_cast<int>(screen.y / k)});
-    int last = 0; // the furthest it scrolls: the first result from which all the rest fit
-    while (last + 1 < static_cast<int>(all.size()) && lp::ResultsHeight({all.begin() + last, all.end()}) > h)
-        ++last;
-    g_listFirst = std::clamp(g_listFirst, 0, last);
-    const std::vector<lp::ResultView> views = Slice(all, static_cast<size_t>(g_listFirst), h);
-    lp::ResultsScroll scroll;
-    scroll.first = g_listFirst;
-    scroll.last = last;
-    scroll.shown = static_cast<int>(views.size());
-    scroll.total = static_cast<int>(all.size());
-    const lp::ResultsScroll* scrolled = last > 0 ? &scroll : nullptr;
+    // As high as the results need, at most its most height, the texture and the screen; what doesn't fit is hidden
+    // and scrolled to.
+    const AllResults& all = AllViews();
+    const int chrome = lp::ResultsHeight({}); // (the heading and the bottom margin)
+    const int h = std::min({chrome + all.sum, lp::kResMaxH, g_list.surf.texH, static_cast<int>(screen.y / k)});
+    g_listScroll = std::clamp(g_listScroll, 0, std::max(0, chrome + all.sum - h));
     g_list.surf.flags = kFrontFlags;
     if (g_list.surf.h != h) // (another size: Ensure resizes it; painted again)
         g_list.state.clear();
@@ -542,11 +550,11 @@ void UpdateList(const gui::Point& screen, float k)
     gui::Show(g_list.surf, true);
     if (fresh)
         gui::WindowFront(g_list.surf.window);
-    const std::string state = std::to_string(g_resultsVersion) + "|" + std::to_string(g_listFirst) + "|" + std::to_string(views.size());
+    const std::string state = std::to_string(g_resultsVersion) + "|" + std::to_string(g_listScroll) + "|" + std::to_string(h);
     if (state != g_list.state || g_list.shown.w != g_list.surf.w || g_list.shown.h != g_list.surf.h) {
         perf::Slow slow("loot list repaint");
         g_list.clean.Reset(g_list.surf.w, g_list.surf.h);
-        lp::PaintResults(g_list.clean, views, false, scrolled);
+        lp::PaintResults(g_list.clean, all.views, false, g_listScroll);
         g_list.shown = g_list.clean;
         if (g_closeHover)
             lp::PaintClose(g_list.shown, true);
@@ -567,11 +575,14 @@ void UpdateList(const gui::Point& screen, float k)
             gui::DestroyImage(g_list.surf.view, img);
         g_list.icons.clear();
         g_list.iconsFor = iconsFor;
-        for (size_t i = 0; i < views.size(); ++i) {
+        const RECT body = lp::ResultsBody(h);
+        int top = body.top - g_listScroll; // (each result's top)
+        for (size_t i = 0; i < all.views.size() && i < g_results.size() && top < body.bottom; top += all.heights[i++]) {
+            if (top + all.heights[i] <= body.top)
+                continue;
             void *slot = nullptr, *img = nullptr;
-            const ResultEntry& e = g_results[static_cast<size_t>(g_listFirst) + i];
-            AttachIcon(g_list.surf.view, IconOfIds(e.item.lowId, e.item.highId), lp::ResultIconRect(views, i), k,
-                       &slot, &img);
+            const ResultEntry& e = g_results[i];
+            AttachIcon(g_list.surf.view, IconOfIds(e.item.lowId, e.item.highId), lp::ResultIconRect(top), k, &slot, &img, &body);
             for (void* p : {slot, img})
                 if (p)
                     g_list.icons.push_back(p);
@@ -707,7 +718,7 @@ bool OnCommand(const char* line)
             r.done = true;
     } else { // the results list, to stay (again: closed)
         g_listOpen = !g_listOpen;
-        g_listFirst = 0;
+        g_listScroll = 0;
         ++g_resultsVersion;
     }
     return true;
@@ -745,13 +756,13 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
         }
         *result = 0;
         return true;
-    case WM_MOUSEWHEEL: { // over the list: scrolls it a result a step
+    case WM_MOUSEWHEEL: { // over the list: scrolls it
         POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
         ScreenToClient(hwnd, &pt);
         int px = 0, py = 0;
         if (!g_listOpen || !Over(g_list.surf, hwnd, pt.x, pt.y, &px, &py))
             return false;
-        g_listFirst = std::max(0, g_listFirst + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1)); // (UpdateList keeps it in range)
+        g_listScroll = std::max(0, g_listScroll + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -kScrollStep : kScrollStep)); // (UpdateList keeps it in range)
         Update(hwnd);
         *result = 0;
         return true;

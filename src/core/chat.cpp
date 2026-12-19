@@ -1,5 +1,6 @@
 #include "chat.h"
 
+#include "config.h"
 #include "hooks.h"
 #include "log.h"
 #include "signatures.h"
@@ -109,6 +110,8 @@ InstanceFn g_groups = nullptr; // the chat group controller's getter
 PrintFn g_printOriginal = nullptr;
 GroupPrintFn g_groupPrintOriginal = nullptr;
 Listener g_listener = nullptr;
+RawListener g_rawListeners[4] = {};
+int g_rawListenerCount = 0;
 
 constexpr uint32_t kVicinityId = 0x40000002;
 constexpr int kGroupMap = 0x1C, kGroupName = 0x28, kGroupId = 0x48, kGroupAvailable = 0x54;
@@ -141,8 +144,29 @@ void* FindGroup(uint32_t id)
     return nullptr;
 }
 
+// [Chat] Debug=1: every line a chat window prints goes into the log as it came, HTML and links included (to
+// learn what the server sends, e.g. a team loot roll), combat messages (groups 0x42xxxxxx) left out. Read again
+// only when the settings change.
+bool Capturing()
+{
+    static int generation = -1;
+    static bool on = false;
+    if (const int g = ConfigGeneration(); g != generation) {
+        generation = g;
+        on = ConfigReadInt(L"Chat", L"Debug", 0) != 0;
+    }
+    return on;
+}
+
 void __fastcall Hook_Print(void* node, void* /*edx*/, const GameString* html, int colour)
 {
+    if (Capturing())
+        Log("[chat] line colour=%d: %s", colour, Read(html).c_str());
+    if (g_rawListenerCount) {
+        const std::string raw = Read(html);
+        for (int i = 0; i < g_rawListenerCount; ++i)
+            g_rawListeners[i](raw.c_str(), "", "");
+    }
     if (g_listener && g_listener(Plain(Read(html)).c_str(), "", ""))
         return;
     g_printOriginal(node, html, colour);
@@ -151,6 +175,20 @@ void __fastcall Hook_Print(void* node, void* /*edx*/, const GameString* html, in
 void __fastcall Hook_GroupPrint(void* node, void* /*edx*/, void* group, int unknown, const GameString* sender,
                                 const GameString* text, int mode, int colour, int flags)
 {
+    if (Capturing() && group) {
+        auto* g = static_cast<uint8_t*>(group);
+        const uint32_t id = *reinterpret_cast<uint32_t*>(g + kGroupId);
+        if ((id & 0xFF000000) != 0x42000000)
+            Log("[chat] group %08X:%08X \"%s\" from \"%s\" mode=%d colour=%d flags=%X unknown=%d: %s", id,
+                *reinterpret_cast<uint32_t*>(g + kGroupId + 4), Read(reinterpret_cast<const GameString*>(g + kGroupName)).c_str(),
+                Read(sender).c_str(), mode, colour, flags, unknown, Read(text).c_str());
+    }
+    if (g_rawListenerCount) {
+        const std::string raw = Read(text), who = Read(sender);
+        const std::string name = group ? Read(reinterpret_cast<const GameString*>(static_cast<uint8_t*>(group) + kGroupName)) : "";
+        for (int i = 0; i < g_rawListenerCount; ++i)
+            g_rawListeners[i](raw.c_str(), name.c_str(), who.c_str());
+    }
     if (g_listener) {
         const std::string name = group ? Read(reinterpret_cast<const GameString*>(static_cast<uint8_t*>(group) + kGroupName)) : "";
         if (g_listener(Plain(Read(text)).c_str(), name.c_str(), Read(sender).c_str()))
@@ -208,6 +246,12 @@ bool Say(const char* text)
     SetEmpty(macro.s2);
     g_send(vicinity, 0, &line, 0, &macro);
     return true;
+}
+
+void AddRawListener(RawListener listener)
+{
+    if (listener && g_rawListenerCount < 4)
+        g_rawListeners[g_rawListenerCount++] = listener;
 }
 
 void SetListener(Listener listener)

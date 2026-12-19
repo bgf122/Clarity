@@ -17,6 +17,11 @@ bool Say(const char* text);
 using Listener = bool (*)(const char* text, const char* group, const char* sender);
 void SetListener(Listener listener);
 
+// Every line a chat window is about to print, as it came: its HTML, links included (a text:// link's page is in
+// it). Only looks; any number of them (up to 4), asked before the Listener.
+using RawListener = void (*)(const char* html, const char* group, const char* sender);
+void AddRawListener(RawListener listener);
+
 // A slash command typed in a chat window ("/auras", as typed): true = Clarity's (the game doesn't see it). Each
 // handler is asked in turn, before the game looks the command up.
 using CommandHandler = bool (*)(const char* line);

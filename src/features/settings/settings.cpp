@@ -205,6 +205,7 @@ const Item kItems[] = {
     {"CLR_HideShipSmoke", L"HideShipSmoke", "Hide Alien Smoke Particles", EB(hideShipSmoke)},
     {"CLR_AlienMap", L"AlienMap", "Show Alien Mission Layout", EB(alienMap)},
     {"CLR_MissionMap", L"MissionMap", "Advanced Mission Terminal Layout", EB(missionMap)},
+    {"CLR_LootPopup", L"LootPopup", "Team Loot Popup", EB(lootPopup)},
 
     {"CLR_MmEnable", L"Enable", "Enabled", MB(enable)},
     {"CLR_MmLocked", L"Locked", "Locked", MB(locked)},

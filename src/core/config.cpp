@@ -224,6 +224,11 @@ const char kDefaultIni[] =
     "MissionMap=1\n"
     "; The mission map's layer (saved when you press - / +; the zoom isn't saved); -1 = the most detailed\n"
     "MissionMapLevel=-1\n"
+    "; 1 = team loot rolls (Need / Greed / Pass) and NODROP choices (Take / Release / Forfeit) in a popup with a timer;\n"
+    "; drag it by its frame. LootX / LootY: where it is (-1 = the middle of the screen)\n"
+    "LootPopup=1\n"
+    "LootX=-1\n"
+    "LootY=-1\n"
     "; 1 = log each scenery effect's id once (to find one to hide), each map room-tile size, and the\n"
     "; mission map's missions and window\n"
     "Debug=0\n"
@@ -638,6 +643,7 @@ void LoadConfig()
         e.alienMap = ReadFloat(L"Effects", L"AlienMap", de.alienMap) != 0.0f;
         e.alienMapTest = ReadFloat(L"Effects", L"AlienMapTest", de.alienMapTest) != 0.0f;
         e.missionMap = ReadFloat(L"Effects", L"MissionMap", de.missionMap) != 0.0f;
+        e.lootPopup = ReadFloat(L"Effects", L"LootPopup", de.lootPopup) != 0.0f;
         wchar_t list[256];
         ReadString(L"Effects", L"Hide", L"", list, 256);
         e.hideCount = 0;

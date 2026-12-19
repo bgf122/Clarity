@@ -12,6 +12,8 @@
 #include "../../src/features/missionmap/mm_marker.h"
 #include "../../src/features/mishroll/mr_paint.h"
 #include "../../src/features/auras/au_paint.h"
+#include "../../src/features/lootroll/lr_paint.h"
+#include "../../src/features/menu/cm_paint.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -580,6 +582,127 @@ void AurasScene(const std::wstring& path)
         wprintf(L"%ls\n", resizedPath.c_str());
 }
 
+// The team loot popup: a roll (Need hovered), another (Greed pressed), a NODROP choice nearly out of time, a row
+// whose item has no icon; beside them the results list (two items: you won one, someone else the other, a pass); the
+// choice icons large at the top. Stand-in icons for the game's.
+void LootScene(const std::wstring& path)
+{
+    namespace lp = prk::lootroll::paint;
+    lp::EnsureFonts();
+    struct Shown {
+        lp::RowView v;
+        float fraction;
+        int seconds;
+    };
+    std::vector<Shown> rows(4);
+    rows[0].v.name = L"Nanobot Infusion Device";
+    rows[0].v.ql = 1;
+    rows[0].v.buttons = {L"Need", L"Greed", L"Pass"};
+    rows[0].v.hover = 0;
+    rows[0].fraction = 0.92f;
+    rows[0].seconds = 166;
+    rows[1].v.name = L"Kyr'Ozch Data Core, a long name that won't fit in the row";
+    rows[1].v.ql = 230;
+    rows[1].v.nameRgb = 0xFF9B4FD8;
+    rows[1].v.buttons = {L"Need", L"Greed", L"Pass"};
+    rows[1].v.hover = 1;
+    rows[1].v.pressed = 1;
+    rows[1].fraction = 0.45f;
+    rows[1].seconds = 81;
+    rows[2].v.name = L"Nanobot Infusion Device";
+    rows[2].v.ql = 1;
+    rows[2].v.tag = L"NODROP";
+    rows[2].v.buttons = {L"Take", L"Release", L"Forfeit"};
+    rows[2].v.hover = 2;
+    rows[2].fraction = 0.12f;
+    rows[2].seconds = 7;
+    rows[3].v.name = L"Something Unknown";
+    rows[3].v.buttons = {L"Need", L"Greed", L"Pass"};
+    rows[3].v.hasIcon = false;
+    rows[3].v.hover = 2;
+    rows[3].fraction = 0.7f;
+    rows[3].seconds = 126;
+    std::vector<lp::ResultView> results(2);
+    results[0].name = L"Nanobot Infusion Device";
+    results[0].ql = 1;
+    results[0].lines = {{L"You", lp::kNeed, 73, true, true}, {L"Sarky", lp::kNeed, 1}, {L"Virtuelle", lp::kGreed, 81}};
+    results[1].name = L"Ring of Zern";
+    results[1].ql = 9;
+    results[1].lines = {{L"Megavoltz", lp::kNeed, 76, true}, {L"You", lp::kNeed, 48, false, true}, {L"Virtuelle", lp::kGreed, 14},
+                        {L"Goldbeam", lp::kPass, 0}};
+    const int pad = 16, gap = 4, top = 70;
+    const int resH = lp::ResultsHeight(results);
+    Canvas c;
+    c.Reset(lp::kW + lp::kResW + 3 * pad, top + std::max(static_cast<int>(rows.size()) * (lp::kH + gap), resH) + pad);
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x2A3A30, 1.0f); // the world behind
+    for (int i = 0; i < 3; ++i) { // the icons, large and at the list's size
+        lp::PaintChoiceIcon(c, static_cast<lp::Kind>(i), pad + 26.0f + i * 60.0f, 34.0f, 48.0f, false);
+        lp::PaintChoiceIcon(c, static_cast<lp::Kind>(i), pad + 210.0f + i * 34.0f, 34.0f, 24.0f, false);
+    }
+    for (size_t i = 0; i < rows.size(); ++i) {
+        Canvas row;
+        row.Reset(lp::kW, lp::kH);
+        lp::PaintRow(row, rows[i].v);
+        lp::PaintBar(row, rows[i].v.buttons, rows[i].fraction, rows[i].seconds);
+        const int y = top + static_cast<int>(i) * (lp::kH + gap);
+        c.Paste(row, pad, y);
+        if (rows[i].v.hasIcon) {
+            const RECT r = lp::IconRect();
+            FakeIcon(c, pad + r.left, y + r.top, lp::kIcon, kIconRgb[(i * 3 + 2) % 10]);
+        }
+    }
+    Canvas res;
+    res.Reset(lp::kResW, resH);
+    lp::PaintResults(res, results, false);
+    const int rx = pad * 2 + lp::kW;
+    c.Paste(res, rx, top);
+    for (size_t i = 0; i < results.size(); ++i) {
+        const RECT r = lp::ResultIconRect(results, i);
+        FakeIcon(c, rx + r.left, top + r.top, r.right - r.left, kIconRgb[(i * 5 + 1) % 10]);
+    }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
+// The /clarity window's content: some features on, some off, the pointer over one.
+void MenuScene(const std::wstring& path)
+{
+    namespace mp = prk::menu::paint;
+    mp::EnsureFonts();
+    const std::vector<mp::Feature> features = {
+        {L"Floating Combat Text", L"Crisp damage, heal and nano numbers over the target", true},
+        {L"Nameplates", L"Framed names, health bars on your targets", true},
+        {L"Frames", L"Your health and nano, fight target and nano target", true},
+        {L"Timer Bars Locked", L"The game's timer bars stay where you put them", true},
+        {L"Minimap", L"A round map in place of the compass", false},
+        {L"Action Bars", L"The shortcut bars in one frame, with keys and XP", false},
+        {L"Buff Frame", L"Buffs and debuffs with the time left", false},
+        {L"Missing Buff Alert", L"Icons for nano lines you're missing", true},
+        {L"Team Loot Popup", L"Need, Greed or Pass with a timer, and the results", true},
+        {L"Advanced Mission Terminal", L"Map, mission list and chosen reward", true},
+        {L"Hide Alien Smoke", L"The heavy smoke under the alien ships", true},
+        {L"Alien Mission Map", L"Rooms in green on alien mission maps", false},
+    };
+    const int pad = 16;
+    Canvas c;
+    c.Reset(mp::kW + 2 * pad, mp::Height(static_cast<int>(features.size())) + 2 * pad);
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x2A3A30, 1.0f);
+    Canvas m;
+    m.Reset(mp::kW, mp::Height(static_cast<int>(features.size())));
+    mp::Paint(m, L"0.1.27", features, 4);
+    c.Paste(m, pad, pad);
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -598,6 +721,8 @@ int wmain(int argc, wchar_t** argv)
     MissionListScene(dir + L"\\missionmap_list_wide.png", 260);
     RewardScene(dir + L"\\mission_reward.png");
     AurasScene(dir + L"\\auras.png");
+    LootScene(dir + L"\\lootroll.png");
+    MenuScene(dir + L"\\clarity_menu.png");
     Scene(dir + L"\\actionbars.png", 1.0f, false);
     Scene(dir + L"\\actionbars_hide_empty.png", 1.0f, true);
     Scene(dir + L"\\actionbars_large.png", 1.5f, false);

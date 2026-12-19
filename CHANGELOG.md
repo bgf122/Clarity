@@ -2,6 +2,20 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.28
+
+### Team Loot Popup (new)
+- **Need, Greed or Pass in a popup** when your team rolls for loot (Project Rubi-Ka's `.team loot roll`), as in WoW. On by default: Options > Clarity > Misc.
+  - **Each item gets its own row**: the item and its QL, a bar counting down the time left, and the choices: two dice for **Need**, a stack of credits for **Greed** and a red "no" sign for **Pass**. Click one and it's sent, and the row goes away.
+  - **NODROP items you win** come up the same way, with **Take**, **Release** and **Forfeit**.
+  - **Drag a row's frame** to move the popup. It remembers where you put it.
+- **Loot Rolls**: who won each item and everyone's rolls, newest first, with the winner ticked.
+  - It opens when a roll ends and closes by itself 20 seconds later, unless your mouse is over it.
+  - **Type `/lootroll`** to see your last 10 rolls. Drag it where you like, and close it with its X.
+
+### Clarity window (new)
+- **Type `/clarity`** for a window listing every Clarity feature, each with a switch to turn it on or off, plus Clarity's chat commands and keys. The switches are the same settings as Options > Clarity.
+
 ## 0.1.27
 
 ### Settings per character

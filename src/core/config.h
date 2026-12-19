@@ -160,6 +160,7 @@ struct EffectsConfig {
     bool alienMap = false;     // alien mission zones' map: rooms in green instead of black on black
     bool alienMapTest = false; // every dungeon map's rooms in that green (to try it outside alien zones)
     bool missionMap = true;    // a planet map in the mission terminal's window (src/features/missionmap)
+    bool lootPopup = true;     // team loot rolls and NODROP choices in a popup with buttons (src/features/lootroll)
     bool debug = false; // log each scenery effect id once, each map room-tile size, the mission map's missions
 };
 

@@ -1,0 +1,784 @@
+// The team loot popup (see lootroll.h).
+//
+// The lines: chat::AddRawListener (the line's HTML, links included), read by lr_parse. A line comes once per chat
+// window that shows its group, so the same line within a few seconds is taken once. Only lines from a group whose name
+// has "Loot" in it ("Team Loot Messages"), or the game's own info lines, are read: a player can't send in those, so a
+// button only ever says what the server offered.
+//
+// The rows: a painted gui::Surface window each (in front of the other windows), the game's icon of the item on it,
+// the time bar repainted on a copy of the row (lr_paint PaintBar) and sent alone (TickRect) when what it shows
+// changes. Windows are kept and reused for later rows (slot i shows the i-th row).
+//
+// The results ("Loot Rolls", as WoW's): one more painted window, the last results newest first, the items' icons on
+// it. It opens when a result comes and closes 20 s after the last one unless the mouse is over it; "/lootroll" opens
+// it to stay (the X closes it).
+#include "lootroll.h"
+
+#include "lr_paint.h"
+#include "lr_parse.h"
+
+#include "../../core/chat.h"
+#include "../../core/config.h"
+#include "../../core/game.h"
+#include "../../core/gui.h"
+#include "../../core/log.h"
+#include "../../core/n3.h"
+#include "../../core/perf.h"
+#include "../../core/wndproc.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace prk::lootroll {
+
+namespace {
+
+namespace lp = paint;
+
+bool Debug()
+{
+    return Cfg().effects.debug;
+}
+
+bool Enabled()
+{
+    return Cfg().effects.lootPopup;
+}
+
+constexpr uint32_t kRdbItem = 1000020; // an item's Identity type
+constexpr int kStatIcon = 79;
+constexpr int kMaxRows = 8;            // shown at once (more wait their turn)
+constexpr int kGap = 4;                // pixels between rows
+constexpr DWORD kSameLineMs = 3000;    // the same line again within this: another chat window printing it
+constexpr int kDefaultSeconds = 60;    // a page that doesn't say how long
+constexpr size_t kMaxResults = 10;     // kept for the list
+constexpr size_t kAutoResults = 4;     // shown when it opens by itself
+constexpr DWORD kResultsShowMs = 20000;
+constexpr unsigned kFrontFlags = (gui::kWindowFlags & ~gui::kWindowBack) | gui::kWindowFront; // over the other windows
+
+std::wstring Widen(const std::string& s) // the game's text is Latin-1
+{
+    std::wstring w;
+    w.reserve(s.size());
+    for (char c : s)
+        w += static_cast<wchar_t>(static_cast<unsigned char>(c));
+    return w;
+}
+
+bool ContainsNoCase(const std::string& s, const char* what)
+{
+    std::string a = s, b = what;
+    for (char& c : a)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : b)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return a.find(b) != std::string::npos;
+}
+
+int IconOfIds(uint32_t low, uint32_t high)
+{
+    const uint32_t id = low ? low : high;
+    if (!id)
+        return 0;
+    const int icon = n3::GetSkill(game::Identity{kRdbItem, id}, kStatIcon);
+    return icon != n3::kNoValue && icon > 0 ? icon : 0;
+}
+
+// "QL 1 Nanobot Infusion Device" -> 1, "Nanobot Infusion Device".
+void SplitQl(const std::string& text, int* ql, std::string* name)
+{
+    *ql = 0;
+    *name = text;
+    if (text.rfind("QL ", 0) == 0) {
+        size_t i = 3;
+        int v = 0;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9')
+            v = v * 10 + (text[i++] - '0');
+        if (i > 3 && i < text.size() && text[i] == ' ') {
+            *ql = v;
+            *name = text.substr(i + 1);
+        }
+    }
+}
+
+// --- the rows ---------------------------------------------------------------------------------------------------
+
+struct Row {
+    uint32_t serial = 0;
+    Item item;
+    bool nodrop = false, test = false;
+    DWORD start = 0, totalMs = 0;
+    bool done = false;
+};
+std::vector<Row> g_rows; // oldest first
+uint32_t g_serial = 0;
+
+// What an offer said about an item (its ids and colour), for its result (which names it only).
+struct Known {
+    uint32_t lowId = 0, highId = 0, rgb = 0;
+};
+std::map<std::string, Known> g_known; // by the item's text
+
+// A window a row is shown in.
+struct Slot {
+    gui::Surface surf{"loot row", 512, 128};
+    uint32_t serial = 0;      // the row it was painted for
+    std::string baseState;    // what the base shows (row, hover, pressed)
+    std::string tickState;    // what the bar shows
+    gfx::Canvas base;         // the row without its bar's inside
+    void* icon = nullptr;
+    void* iconWindow = nullptr;
+    uint32_t iconFor = 0;     // the row's serial the icon is for
+};
+std::vector<std::unique_ptr<Slot>> g_slots;
+
+uint32_t g_hoverSerial = 0; // the row under the mouse (its serial) and its button there
+int g_hoverButton = -1;
+uint32_t g_pressSerial = 0;
+int g_pressButton = -1;
+enum Drag { kNoDrag, kDragStack, kDragList } g_drag = kNoDrag;
+POINT g_dragFrom{};
+float g_dragX = 0.0f, g_dragY = 0.0f;
+float g_x = -1.0f, g_y = -1.0f;   // the stack's top-left, GUI units (-1: the default)
+float g_lx = -1.0f, g_ly = -1.0f; // the results list's
+bool g_placeRead = false;
+
+void ReadPlace()
+{
+    g_placeRead = true;
+    g_x = static_cast<float>(ConfigReadInt(L"Effects", L"LootX", -1));
+    g_y = static_cast<float>(ConfigReadInt(L"Effects", L"LootY", -1));
+    g_lx = static_cast<float>(ConfigReadInt(L"Effects", L"LootListX", -1));
+    g_ly = static_cast<float>(ConfigReadInt(L"Effects", L"LootListY", -1));
+}
+
+void SavePlace(const wchar_t* keyX, const wchar_t* keyY, float x, float y)
+{
+    const std::wstring path = ConfigPath();
+    wchar_t v[32];
+    swprintf_s(v, L"%d", static_cast<int>(std::lround(x)));
+    WritePrivateProfileStringW(L"Effects", keyX, v, path.c_str());
+    swprintf_s(v, L"%d", static_cast<int>(std::lround(y)));
+    WritePrivateProfileStringW(L"Effects", keyY, v, path.c_str());
+}
+
+void AddOffer(const Offer& offer, bool test)
+{
+    const DWORD now = GetTickCount();
+    const int seconds = offer.seconds > 0 ? offer.seconds : kDefaultSeconds;
+    for (const Item& item : offer.items) {
+        // The same item's choices again (a page shown again, or the NODROP choice after its roll): the newer wins.
+        for (Row& r : g_rows)
+            if (!r.done && r.item.slot == item.slot && !r.item.choices.empty() && !item.choices.empty() &&
+                r.item.choices[0].command == item.choices[0].command)
+                r.done = true;
+        Row row;
+        row.serial = ++g_serial;
+        row.item = item;
+        row.nodrop = offer.nodrop;
+        row.test = test;
+        row.start = now;
+        row.totalMs = static_cast<DWORD>(seconds) * 1000;
+        g_rows.push_back(std::move(row));
+        if (item.lowId || item.highId || item.rgb) {
+            if (g_known.size() > 200)
+                g_known.clear();
+            g_known[item.text] = Known{item.lowId, item.highId, item.rgb};
+        }
+    }
+}
+
+// --- the results ----------------------------------------------------------------------------------------------------
+
+struct ResultEntry {
+    Result result;
+    std::string name;
+    int ql = 0;
+    Known item;
+};
+std::deque<ResultEntry> g_results; // newest first
+uint32_t g_resultsVersion = 0;
+bool g_listOpen = false, g_listPinned = false;
+DWORD g_listUntil = 0;
+
+void AddResult(const Result& result)
+{
+    // Its roll is over: the first open roll of that item closes.
+    for (Row& r : g_rows)
+        if (!r.done && !r.nodrop && (r.item.text == result.item || r.item.name == result.item)) {
+            r.done = true;
+            break;
+        }
+    ResultEntry e;
+    e.result = result;
+    SplitQl(result.item, &e.ql, &e.name);
+    if (auto it = g_known.find(result.item); it != g_known.end())
+        e.item = it->second;
+    g_results.push_front(std::move(e));
+    while (g_results.size() > kMaxResults)
+        g_results.pop_back();
+    ++g_resultsVersion;
+    g_listOpen = true;
+    g_listUntil = GetTickCount() + kResultsShowMs;
+    if (Debug())
+        Log("[lootroll] %s won %s (%zu rolls)", result.winner.c_str(), result.item.c_str(), result.rolls.size());
+}
+
+std::string g_lastLine;
+DWORD g_lastLineAt = 0;
+
+void OnRawLine(const char* html, const char* group, const char* /*sender*/)
+{
+    if (!Enabled() || !html || !*html)
+        return;
+    const std::string g = group ? group : "";
+    if (!g.empty() && !ContainsNoCase(g, "loot"))
+        return;
+    const std::string line(html);
+    const bool link = ContainsNoCase(line, "chatcmd:") || ContainsNoCase(line, "text://");
+    const bool won = line.find(" won ") != std::string::npos;
+    if (!link && !won)
+        return;
+    const DWORD now = GetTickCount();
+    if (line == g_lastLine && now - g_lastLineAt < kSameLineMs) // (another chat window)
+        return;
+    g_lastLine = line;
+    g_lastLineAt = now;
+    if (Debug())
+        Log("[lootroll] line (%s): %s", g.empty() ? "info" : g.c_str(), html);
+    Offer offer;
+    if (link && ParseOffer(line, &offer)) {
+        AddOffer(offer, false);
+        if (Debug()) {
+            Log("[lootroll] offer \"%s\": %zu items, %d s%s", offer.title.c_str(), offer.items.size(), offer.seconds,
+                offer.nodrop ? ", NODROP" : "");
+            for (const Item& it : offer.items) {
+                std::string choices;
+                for (const Choice& c : it.choices)
+                    choices += " [" + c.label + "] " + c.command + ";";
+                Log("[lootroll]   %s (ids %u/%u, colour %08X):%s", it.text.c_str(), it.lowId, it.highId, it.rgb, choices.c_str());
+            }
+        }
+        return;
+    }
+    Result result;
+    if (won && ParseResult(PlainText(line), &result))
+        AddResult(result);
+}
+
+// --- painting and placing -------------------------------------------------------------------------------------------
+
+std::vector<std::wstring> Labels(const Row& r)
+{
+    std::vector<std::wstring> out;
+    for (const Choice& c : r.item.choices)
+        if (static_cast<int>(out.size()) < lp::kMaxButtons)
+            out.push_back(Widen(c.label));
+    return out;
+}
+
+void HideFrom(size_t first)
+{
+    for (size_t i = first; i < g_slots.size(); ++i)
+        gui::Show(g_slots[i]->surf, false);
+}
+
+// The stack's top-left (GUI units), kept on the screen.
+void StackPlace(const gui::Point& screen, float k, float* x, float* y)
+{
+    const float rowW = lp::kW * k, rowH = lp::kH * k;
+    *x = std::clamp(g_x >= 0.0f ? g_x : std::round((screen.x - rowW) * 0.5f), 0.0f, std::max(0.0f, screen.x - rowW));
+    *y = std::clamp(g_y >= 0.0f ? g_y : std::round(screen.y * 0.58f), 0.0f, std::max(0.0f, screen.y - rowH));
+}
+
+void UpdateRows(const gui::Point& screen, float k, DWORD now)
+{
+    if (g_rows.empty()) {
+        HideFrom(0);
+        return;
+    }
+    const float rowH = lp::kH * k, step = (lp::kH + kGap) * k;
+    const size_t shown = std::min<size_t>(g_rows.size(), kMaxRows);
+    float x, y;
+    StackPlace(screen, k, &x, &y);
+    while (g_slots.size() < shown) {
+        auto s = std::make_unique<Slot>();
+        s->surf.flags = kFrontFlags;
+        g_slots.push_back(std::move(s));
+    }
+    for (size_t i = 0; i < shown; ++i) {
+        const Row& r = g_rows[i];
+        Slot& s = *g_slots[i];
+        if (!gui::Ensure(s.surf, lp::kW, lp::kH, k))
+            continue;
+        if (s.surf.window != s.iconWindow) { // (a new window: the old one's view owned the icon)
+            s.icon = nullptr;
+            s.iconFor = 0;
+            s.iconWindow = s.surf.window;
+            s.baseState.clear();
+        }
+        gui::MoveTo(s.surf, x, std::min(y + i * step, std::max(0.0f, screen.y - rowH)));
+        const bool fresh = !gui::WindowVisible(s.surf.window);
+        gui::Show(s.surf, true);
+        if (fresh)
+            gui::WindowFront(s.surf.window);
+
+        const int icon = IconOfIds(r.item.lowId, r.item.highId);
+        const std::vector<std::wstring> labels = Labels(r);
+        const int hover = g_hoverSerial == r.serial ? g_hoverButton : -1;
+        const int pressed = g_pressSerial == r.serial && hover == g_pressButton ? g_pressButton : -1;
+        const std::string baseState = std::to_string(r.serial) + "|" + std::to_string(hover) + "|" + std::to_string(pressed) + "|" +
+                                      std::to_string(icon > 0);
+        bool whole = false;
+        if (baseState != s.baseState) {
+            perf::Slow slow("loot row repaint");
+            lp::RowView v;
+            v.name = Widen(r.item.name.empty() ? r.item.text : r.item.name);
+            v.ql = r.item.ql;
+            v.nameRgb = r.item.rgb;
+            v.tag = r.nodrop ? L"NODROP" : r.test ? L"TEST" : L"";
+            v.buttons = labels;
+            v.hover = hover;
+            v.pressed = pressed;
+            v.hasIcon = icon > 0;
+            s.base.Reset(s.surf.w, s.surf.h);
+            lp::PaintRow(s.base, v);
+            s.baseState = baseState;
+            s.tickState.clear();
+            whole = true;
+        }
+        const DWORD left = r.totalMs - std::min(r.totalMs, now - r.start);
+        const float fraction = r.totalMs ? static_cast<float>(left) / r.totalMs : 0.0f;
+        const int seconds = static_cast<int>((left + 999) / 1000);
+        const RECT bar = lp::BarRect(labels);
+        const std::string tickState = std::to_string(std::lround(fraction * (bar.right - bar.left) * 2.0f)) + "|" + std::to_string(seconds);
+        if (tickState != s.tickState) {
+            gfx::Canvas c = s.base;
+            lp::PaintBar(c, labels, fraction, seconds);
+            const RECT part = lp::TickRect(labels);
+            gui::Upload(s.surf, c, whole ? nullptr : &part);
+            s.tickState = tickState;
+        }
+        if (s.iconFor != r.serial) {
+            if (s.icon)
+                gui::DestroyImage(s.surf.view, s.icon);
+            s.icon = nullptr;
+            s.iconFor = r.serial;
+            if (icon > 0)
+                if (void* img = gui::LoadImage(icon, true)) {
+                    const RECT ir = lp::IconRect();
+                    gui::AttachImage(s.surf.view, img, gui::Rect{ir.left * k, ir.top * k, ir.right * k - 1.0f, ir.bottom * k - 1.0f});
+                    s.icon = img;
+                }
+        }
+        s.serial = r.serial;
+    }
+    HideFrom(shown);
+}
+
+// --- the results list -----------------------------------------------------------------------------------------------
+
+struct List {
+    gui::Surface surf{"loot results", 512, 1024};
+    std::string state;
+    std::vector<void*> icons;
+    void* iconWindow = nullptr;
+    std::string iconsFor;
+};
+List g_list;
+bool g_closeHover = false;
+
+std::vector<lp::ResultView> ListViews(const gui::Point& screen, float k)
+{
+    std::vector<lp::ResultView> out;
+    const size_t most = g_listPinned ? kMaxResults : kAutoResults;
+    for (const ResultEntry& e : g_results) {
+        if (out.size() >= most)
+            break;
+        lp::ResultView v;
+        v.name = Widen(e.name);
+        v.ql = e.ql;
+        v.nameRgb = e.item.rgb;
+        v.hasIcon = IconOfIds(e.item.lowId, e.item.highId) > 0;
+        bool winnerMarked = false;
+        for (const RollEntry& r : e.result.rolls) {
+            lp::ResultLine l;
+            l.who = Widen(r.who);
+            l.kind = static_cast<lp::Kind>(r.kind);
+            l.value = r.value;
+            l.you = r.who == "You";
+            if (!winnerMarked && r.who == e.result.winner && (e.result.kind == kOther || r.kind == e.result.kind))
+                l.won = winnerMarked = true;
+            v.lines.push_back(l);
+        }
+        if (!winnerMarked) // (no lists in the line: the winner alone)
+            v.lines.insert(v.lines.begin(), lp::ResultLine{Widen(e.result.winner), static_cast<lp::Kind>(e.result.kind), e.result.value, true,
+                                                           e.result.winner == "You"});
+        out.push_back(v);
+        // As many as fit the texture and the screen.
+        if (lp::ResultsHeight(out) > std::min(g_list.surf.texH, static_cast<int>(screen.y / k))) {
+            out.pop_back();
+            break;
+        }
+    }
+    return out;
+}
+
+void UpdateList(HWND hwnd, const gui::Point& screen, float k, DWORD now)
+{
+    if (g_list.surf.window && g_listOpen && !g_listPinned && now > g_listUntil) {
+        // Closes by itself, unless the mouse is over it.
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        const gui::Rect f = gui::WindowFrame(g_list.surf.window);
+        const float gx = pt.x * k, gy = pt.y * k;
+        if (!(gx >= f.left && gy >= f.top && gx < f.left + g_list.surf.gw && gy < f.top + g_list.surf.gh))
+            g_listOpen = false;
+    }
+    if (!g_listOpen) {
+        gui::Show(g_list.surf, false);
+        return;
+    }
+    const std::vector<lp::ResultView> views = ListViews(screen, k);
+    const int h = lp::ResultsHeight(views);
+    g_list.surf.flags = kFrontFlags;
+    if (g_list.surf.h != h) // (another size: Ensure resizes it; painted again)
+        g_list.state.clear();
+    if (!gui::Ensure(g_list.surf, lp::kResW, h, k))
+        return;
+    if (g_list.surf.window != g_list.iconWindow) {
+        g_list.icons.clear(); // (the old window's view owned them)
+        g_list.iconsFor.clear();
+        g_list.iconWindow = g_list.surf.window;
+        g_list.state.clear();
+    }
+    // Its place: where it was put, else right of the rolls.
+    float sx, sy;
+    StackPlace(screen, k, &sx, &sy);
+    const float w = lp::kResW * k, hh = h * k;
+    const float x = std::clamp(g_lx >= 0.0f ? g_lx : sx + (lp::kW + kGap * 2) * k, 0.0f, std::max(0.0f, screen.x - w));
+    const float y = std::clamp(g_ly >= 0.0f ? g_ly : sy, 0.0f, std::max(0.0f, screen.y - hh));
+    gui::MoveTo(g_list.surf, x, y);
+    const bool fresh = !gui::WindowVisible(g_list.surf.window);
+    gui::Show(g_list.surf, true);
+    if (fresh)
+        gui::WindowFront(g_list.surf.window);
+    const std::string state = std::to_string(g_resultsVersion) + "|" + std::to_string(views.size()) + "|" + std::to_string(g_closeHover);
+    if (state != g_list.state) {
+        perf::Slow slow("loot list repaint");
+        gfx::Canvas c;
+        c.Reset(g_list.surf.w, g_list.surf.h);
+        lp::PaintResults(c, views, g_closeHover);
+        gui::Upload(g_list.surf, c);
+        g_list.state = state;
+    }
+    std::string iconsFor = std::to_string(g_resultsVersion) + "|" + std::to_string(views.size());
+    if (iconsFor != g_list.iconsFor) {
+        for (void* img : g_list.icons)
+            gui::DestroyImage(g_list.surf.view, img);
+        g_list.icons.clear();
+        g_list.iconsFor = iconsFor;
+        for (size_t i = 0; i < views.size(); ++i) {
+            const int icon = IconOfIds(g_results[i].item.lowId, g_results[i].item.highId);
+            if (icon <= 0)
+                continue;
+            if (void* img = gui::LoadImage(icon, true)) {
+                const RECT ir = lp::ResultIconRect(views, i);
+                gui::AttachImage(g_list.surf.view, img, gui::Rect{ir.left * k, ir.top * k, ir.right * k - 1.0f, ir.bottom * k - 1.0f});
+                g_list.icons.push_back(img);
+            }
+        }
+    }
+}
+
+void Update(HWND hwnd)
+{
+    void* wc = gui::WindowController();
+    if (!wc)
+        return;
+    for (auto& s : g_slots)
+        gui::Check(wc, s->surf);
+    gui::Check(wc, g_list.surf);
+    const DWORD now = GetTickCount();
+    g_rows.erase(std::remove_if(g_rows.begin(), g_rows.end(), [&](const Row& r) { return r.done || now - r.start >= r.totalMs; }),
+                 g_rows.end());
+    if (!Enabled() || !gui::InGame()) {
+        g_rows.clear();
+        g_listOpen = g_listPinned = false;
+        HideFrom(0);
+        gui::Show(g_list.surf, false);
+        return;
+    }
+    if (!g_placeRead)
+        ReadPlace();
+    gui::Point screen{};
+    const float k = gui::GuiPerPx(hwnd, &screen);
+    UpdateRows(screen, k, now);
+    UpdateList(hwnd, screen, k, now);
+}
+
+// --- the mouse ----------------------------------------------------------------------------------------------------
+
+// The point (client pixels) in a painted window's pixels, if it's over it.
+bool Over(const gui::Surface& s, HWND hwnd, int mx, int my, int* px, int* py)
+{
+    if (!s.window || !gui::WindowVisible(s.window))
+        return false;
+    gui::Point screen{};
+    const float k = gui::GuiPerPx(hwnd, &screen);
+    const float gx = mx * k, gy = my * k;
+    const gui::Rect f = gui::WindowFrame(s.window);
+    if (gx < f.left || gy < f.top || gx >= f.left + s.gw || gy >= f.top + s.gh)
+        return false;
+    *px = static_cast<int>((gx - f.left) / k);
+    *py = static_cast<int>((gy - f.top) / k);
+    return true;
+}
+
+// The row (index in g_rows) under the mouse, and the point in its pixels; -1 if none.
+int RowAt(HWND hwnd, int mx, int my, int* px, int* py)
+{
+    for (size_t i = 0; i < g_slots.size() && i < g_rows.size(); ++i)
+        if (g_slots[i]->serial == g_rows[i].serial && Over(g_slots[i]->surf, hwnd, mx, my, px, py))
+            return static_cast<int>(i);
+    return -1;
+}
+
+bool InRect(const RECT& r, int x, int y)
+{
+    return x >= r.left && y >= r.top && x < r.right && y < r.bottom;
+}
+
+void Choose(Row& r, int button)
+{
+    if (button < 0 || button >= static_cast<int>(r.item.choices.size()))
+        return;
+    const Choice& c = r.item.choices[static_cast<size_t>(button)];
+    if (r.test) {
+        Log("[lootroll] test row: [%s] would say \"%s\"", c.label.c_str(), c.command.c_str());
+        r.done = true;
+        return;
+    }
+    if (!chat::Say(c.command.c_str())) {
+        Log("[lootroll] couldn't say \"%s\" (no vicinity chat yet)", c.command.c_str());
+        return;
+    }
+    Log("[lootroll] %s: [%s] said \"%s\"", r.item.text.c_str(), c.label.c_str(), c.command.c_str());
+    r.done = true;
+}
+
+void SetHover(uint32_t serial, int button)
+{
+    g_hoverSerial = serial;
+    g_hoverButton = button;
+}
+
+// --- the test rows ------------------------------------------------------------------------------------------------
+
+void ShowTest()
+{
+    // As the server's pages look (the links' commands for a slot that isn't there: test rows say nothing anyway).
+    const char* roll =
+        "Testbot opened Remains of a Test Dummy. Rolling 2 items for the team (180s). <a href=\"text://Team loot: Remains of a Test "
+        "Dummy<br><br>QL 1 Nanobot Infusion Device<br><a href='chatcmd:///say .need 901'>[Need]</a>   <a href='chatcmd:///say .greed "
+        "901'>[Greed]</a>   <a href='chatcmd:///say .pass 901'>[Pass]</a><br><br>QL 200 Kyr'Ozch Data Core<br><a href='chatcmd:///say "
+        ".need 902'>[Need]</a>   <a href='chatcmd:///say .greed 902'>[Greed]</a>   <a href='chatcmd:///say .pass 902'>[Pass]</a><br><br>"
+        "Choose within 180 seconds. No choice counts as Pass.\">[Choose]</a>";
+    const char* nodrop =
+        "QL 1 Nanobot Infusion Device is NODROP, so it is yours to take, release or forfeit (60s). <a href=\"text://You won a NODROP "
+        "item<br><br>QL 1 Nanobot Infusion Device<br><br><a href='chatcmd:///say .take 903'>[Take]</a> It goes into your "
+        "inventory.<br><a href='chatcmd:///say .release 903'>[Release]</a> It stays on the remains, free to loot.<br><a "
+        "href='chatcmd:///say .forfeit 903'>[Forfeit]</a> It passes to the next highest roller.<br><br>Choose within 60 seconds, or "
+        "you take it.\">[Choose]</a>";
+    for (const char* line : {roll, nodrop}) {
+        Offer offer;
+        if (ParseOffer(line, &offer))
+            AddOffer(offer, true);
+    }
+    for (const char* line : {"Megavoltz won QL 9 Ring of Zern with a Need roll of 76. Need: Megavoltz 76, You 48. Greed: Virtuelle 14.",
+                             "You won QL 1 Nanobot Infusion Device with a Need roll of 73. Need: You 73, Sarky 1. Greed: Virtuelle 81."}) {
+        Result result;
+        if (ParseResult(line, &result))
+            AddResult(result);
+    }
+    Log("[lootroll] test rows and results shown (the rows' buttons say nothing)");
+}
+
+bool OnCommand(const char* line)
+{
+    std::string cmd(line);
+    for (char& c : cmd)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (cmd.rfind("/lootroll", 0) != 0)
+        return false;
+    if (cmd.find("test") != std::string::npos) {
+        ShowTest();
+    } else if (cmd.find("clear") != std::string::npos) {
+        for (Row& r : g_rows)
+            r.done = true;
+    } else { // the results list, to stay (again: closed)
+        g_listPinned = !(g_listOpen && g_listPinned);
+        g_listOpen = g_listPinned;
+        ++g_resultsVersion;
+    }
+    return true;
+}
+
+// --- the game window ----------------------------------------------------------------------------------------------
+
+constexpr UINT_PTR kTimerId = 0xC1B1;
+constexpr UINT kTickMs = 50;
+bool g_timerSet = false;
+
+void EndDrag()
+{
+    if (g_drag == kDragStack)
+        SavePlace(L"LootX", L"LootY", g_x, g_y);
+    else if (g_drag == kDragList)
+        SavePlace(L"LootListX", L"LootListY", g_lx, g_ly);
+    g_drag = kNoDrag;
+}
+
+bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
+{
+    if (!g_timerSet)
+        g_timerSet = SetTimer(hwnd, kTimerId, kTickMs, nullptr) != 0;
+    switch (msg) {
+    case WM_TIMER:
+        if (wp != kTimerId)
+            return false;
+        if (!g_rows.empty() || !g_slots.empty() || g_listOpen || g_list.surf.window)
+            Update(hwnd);
+        *result = 0;
+        return true;
+    case WM_MOUSEMOVE: {
+        const int mx = static_cast<short>(LOWORD(lp)), my = static_cast<short>(HIWORD(lp));
+        if (g_drag != kNoDrag) {
+            gui::Point screen{};
+            const float k = gui::GuiPerPx(hwnd, &screen);
+            (g_drag == kDragStack ? g_x : g_lx) = std::round(g_dragX + (mx - g_dragFrom.x) * k);
+            (g_drag == kDragStack ? g_y : g_ly) = std::round(g_dragY + (my - g_dragFrom.y) * k);
+            Update(hwnd);
+            *result = 0;
+            return true;
+        }
+        int px = 0, py = 0;
+        g_closeHover = Over(g_list.surf, hwnd, mx, my, &px, &py) && InRect(lp::ResultsCloseRect(), px, py);
+        if (g_rows.empty())
+            return false;
+        const int row = RowAt(hwnd, mx, my, &px, &py);
+        if (row < 0)
+            SetHover(0, -1);
+        else
+            SetHover(g_rows[static_cast<size_t>(row)].serial, lp::ButtonAt(px, py, Labels(g_rows[static_cast<size_t>(row)])));
+        return false;
+    }
+    case WM_LBUTTONDOWN: {
+        const int mx = static_cast<short>(LOWORD(lp)), my = static_cast<short>(HIWORD(lp));
+        int px = 0, py = 0;
+        if (Over(g_list.surf, hwnd, mx, my, &px, &py)) {
+            if (InRect(lp::ResultsCloseRect(), px, py)) { // the X
+                g_listOpen = g_listPinned = false;
+                Update(hwnd);
+                *result = 0;
+                return true;
+            }
+            if (!g_placeRead)
+                ReadPlace();
+            const gui::Rect f = gui::WindowFrame(g_list.surf.window);
+            g_drag = kDragList;
+            g_dragFrom = {mx, my};
+            g_dragX = f.left;
+            g_dragY = f.top;
+            SetCapture(hwnd);
+            *result = 0;
+            return true;
+        }
+        const int row = RowAt(hwnd, mx, my, &px, &py);
+        if (row < 0)
+            return false;
+        const Row& r = g_rows[static_cast<size_t>(row)];
+        const int button = lp::ButtonAt(px, py, Labels(r));
+        if (button >= 0) { // pressed: chosen on the release over it
+            g_pressSerial = r.serial;
+            g_pressButton = button;
+            SetHover(r.serial, button);
+        } else if (GetKeyState(VK_SHIFT) < 0 && (r.item.lowId || r.item.highId)) { // shift-click: the item's info
+            const uint32_t lo = r.item.lowId ? r.item.lowId : r.item.highId, hi = r.item.highId ? r.item.highId : lo;
+            gui::ShowInfoUrl("itemref://" + std::to_string(lo) + "/" + std::to_string(hi) + "/" + std::to_string(r.item.ql));
+            *result = 0;
+            return true;
+        } else { // the frame: drag the stack
+            if (!g_placeRead)
+                ReadPlace();
+            const gui::Rect f = gui::WindowFrame(g_slots[0]->surf.window);
+            g_drag = kDragStack;
+            g_dragFrom = {mx, my};
+            g_dragX = f.left;
+            g_dragY = f.top;
+        }
+        SetCapture(hwnd);
+        Update(hwnd);
+        *result = 0;
+        return true;
+    }
+    case WM_LBUTTONUP: {
+        if (g_drag == kNoDrag && !g_pressSerial)
+            return false;
+        if (g_drag != kNoDrag) {
+            EndDrag();
+        } else {
+            const int mx = static_cast<short>(LOWORD(lp)), my = static_cast<short>(HIWORD(lp));
+            int px = 0, py = 0;
+            const int row = RowAt(hwnd, mx, my, &px, &py);
+            if (row >= 0) {
+                Row& r = g_rows[static_cast<size_t>(row)];
+                if (r.serial == g_pressSerial && lp::ButtonAt(px, py, Labels(r)) == g_pressButton)
+                    Choose(r, g_pressButton);
+            }
+            g_pressSerial = 0;
+            g_pressButton = -1;
+        }
+        if (GetCapture() == hwnd)
+            ReleaseCapture();
+        Update(hwnd);
+        *result = 0;
+        return true;
+    }
+    case WM_CAPTURECHANGED:
+        if (g_drag != kNoDrag)
+            EndDrag();
+        g_pressSerial = 0;
+        g_pressButton = -1;
+        return false;
+    default:
+        return false;
+    }
+}
+
+} // namespace
+
+bool Install()
+{
+    if (!gui::Init("lootroll") || !chat::Init() || !n3::Init() || !lp::EnsureFonts()) {
+        Log("[lootroll] disabled");
+        return false;
+    }
+    chat::AddRawListener(&OnRawLine);
+    chat::AddCommandHandler(&OnCommand);
+    wndproc::Add(&OnMessage, "lootroll");
+    Log("[lootroll] ready: team loot rolls in a popup (/lootroll: the results; /lootroll test: sample rows)");
+    return true;
+}
+
+} // namespace prk::lootroll

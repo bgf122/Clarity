@@ -177,6 +177,7 @@ struct MinimapConfig {
     float opacity = 1.0f;    // the map and its frame (0.2-1)
     float zoom = 1.0f;       // 1 = the game's local map scale (0.75-1.5); the + / - buttons change it
     float x = -1.0f, y = -1.0f; // the window's top-left (GUI units), saved when dragged; -1 = the top-right corner
+    bool debug = false;      // log a dungeon's rooms, doors and what stands in it
 };
 
 // Action bars ([ActionBars]): the game's shortcut bars restyled. The first ones sit in a Clarity frame

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Clarity VERSION 0.1.35 LANGUAGES C CXX)
+project(Clarity VERSION 0.1.36 LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Anarchy Online is 32-bit: configure with -A Win32")
@@ -31,6 +31,7 @@ add_library(clarity SHARED
     src/proxy/dinput.def
     src/core/chat.cpp
     src/core/config.cpp
+    src/core/dungeon.cpp
     src/core/dock.cpp
     src/core/frame_paint.cpp
     src/core/game.cpp
@@ -51,6 +52,7 @@ add_library(clarity SHARED
     src/features/effects/effects.cpp
     src/features/pfmap/pfmap.cpp
     src/features/minimap/minimap.cpp
+    src/features/minimap/mm_rooms.cpp
     src/features/timers/timers.cpp
     src/features/actionbars/ab_paint.cpp
     src/features/actionbars/actionbars.cpp
@@ -104,6 +106,7 @@ add_executable(clarity_preview
     src/features/lootroll/lr_paint.cpp
     src/features/menu/cm_paint.cpp
     src/features/teamloot/tl_paint.cpp
+    src/features/minimap/mm_rooms.cpp
     src/features/meter/dm_data.cpp
     src/features/meter/dm_paint.cpp
 )

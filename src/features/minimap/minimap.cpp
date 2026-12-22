@@ -20,8 +20,11 @@
 // Outdoors (MapData +0x08, the ground): see Ground().
 #include "minimap.h"
 
+#include "mm_rooms.h"
+
 #include "../../core/gui.h"
 #include "../../core/config.h"
+#include "../../core/dungeon.h"
 #include "../../core/game.h"
 #include "../../core/hooks.h"
 #include "../../core/log.h"
@@ -42,6 +45,7 @@
 #include <ctime>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -805,6 +809,302 @@ void Rooms(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, fl
                 ReleaseTexture(tex);
             }
     }
+}
+
+// --- indoors: walls, lifts and the way to one --------------------------------------------------
+//
+// The walls round each room and the shortest ways on foot onward and back (mm_rooms), from the rooms above and the
+// doors N3.dll has (core/dungeon). Onward: the lift going the way the first floor's does, or the boss's; back: the
+// other one, or where you came in. Everything is worked out on the 100 ms tick and only drawn in Render.
+constexpr uint32_t kWallArgb = 0xE6C4CCD2;
+constexpr float kWallPx = 1.5f;
+constexpr DWORD kThingsEveryMs = 1000;
+constexpr float kPlanMoveM = 0.25f; // moving this far finds the way again
+constexpr DWORD kSettleMs = 500;    // the rooms this long the same: you're where you came in
+
+struct Lift {
+    game::Identity id{};
+    rooms::LiftAt lift;
+};
+
+rooms::Plan g_plan;
+uint64_t g_planKey = 0;       // the rooms it was made from
+std::vector<Lift> g_lifts;    // every one seen in this dungeon
+constexpr int kRoutes = 2;    // onward, back
+rooms::Ways g_ways[kRoutes];
+std::vector<rooms::Pos> g_routes[kRoutes];
+rooms::Pos g_routeFrom;
+int g_goalFloor = INT32_MIN;  // the floor the way is worked out for
+bool g_goalsStale = true;
+DWORD g_thingsAt = 0;
+const void* g_dungeonPlayfield = nullptr;
+std::set<uint64_t> g_thingsLogged;
+void* g_liftArt[5][2] = {}; // by LiftKind, onward / back
+
+// Your way through the dungeon (rooms::Trip), told by its layout, so that it's still known after a teleport or a relog
+// inside: [Minimap] Trip, per character, "layout floor x z onward".
+constexpr uint32_t kOutdoors = 1;
+rooms::Trip g_trip;           // this dungeon's
+uint32_t g_layout = 0;        // this dungeon's layout
+DWORD g_planAt = 0;           // when the rooms last changed
+rooms::Trip g_keptTrip;       // the last dungeon's, for coming back to it
+uint32_t g_keptLayout = 0;
+uint32_t g_lastLayout = 0;    // where you were last (0: not known, just logged in)
+int g_tripEpoch = -1;         // the character it's all for
+
+std::vector<rooms::LiftAt> LiftList()
+{
+    std::vector<rooms::LiftAt> out;
+    for (const Lift& l : g_lifts)
+        out.push_back(l.lift);
+    return out;
+}
+
+void ReadTrip()
+{
+    g_tripEpoch = CharacterEpoch();
+    g_trip = g_keptTrip = rooms::Trip{};
+    g_keptLayout = g_lastLayout = 0;
+    g_goalsStale = true;
+    wchar_t v[128] = {};
+    ConfigReadString(L"Minimap", L"Trip", L"", v, 128);
+    rooms::Trip t;
+    unsigned layout = 0;
+    int onward = 0;
+    if (swscanf_s(v, L"%u %d %f %f %d", &layout, &t.entryFloor, &t.entrance.x, &t.entrance.z, &onward) != 5 || onward < 0 || onward > 1)
+        return;
+    t.entered = true;
+    t.onward = static_cast<rooms::LiftKind>(onward);
+    g_keptTrip = t;
+    g_keptLayout = layout;
+}
+
+void SaveTrip() // (once its lifts are known: not for every shop)
+{
+    wchar_t v[128];
+    swprintf_s(v, L"%u %d %.1f %.1f %d", g_layout, g_trip.entryFloor, g_trip.entrance.x, g_trip.entrance.z, static_cast<int>(g_trip.onward));
+    WritePrivateProfileStringW(L"Minimap", L"Trip", v, ConfigPath().c_str());
+}
+
+// Once the rooms have stayed the same for a moment: you've just come in here, unless you were in this dungeon already
+// (or logged in inside the one that was kept).
+void SettleTrip(const uint8_t* md, const game::Vec3& me)
+{
+    int floor = 0;
+    if (g_trip.entered || GetTickCount() - g_planAt < kSettleMs || !g_plan.FloorOf(rooms::Pos{me.x, me.z}, me.y, &floor) ||
+        floor != At<int>(md, kMdFloor))
+        return;
+    if (g_keptLayout == g_layout && g_keptTrip.entered && (g_lastLayout == 0 || g_lastLayout == g_layout)) {
+        g_trip = g_keptTrip;
+    } else {
+        g_trip.entered = true;
+        g_trip.entryFloor = floor;
+        g_trip.entrance = rooms::Pos{me.x, me.z};
+        g_trip.onward = rooms::LiftKind::Other;
+    }
+    Log("[minimap] came in at %.1f %.1f, floor %d%s", g_trip.entrance.x, g_trip.entrance.z, g_trip.entryFloor,
+        g_trip.onward == rooms::LiftKind::Other ? "" : ", known from before");
+    g_keptTrip = g_trip;
+    g_keptLayout = g_lastLayout = g_layout;
+    g_goalsStale = true;
+}
+
+uint64_t Mix64(uint64_t h, uint64_t v)
+{
+    return (h ^ v) * 0x100000001B3ull;
+}
+
+// MapData_c's rooms for the plan (as Rooms() draws them), and a number that changes with them.
+bool ReadRooms(const uint8_t* md, std::vector<rooms::Room>* out, uint64_t* key)
+{
+    const uint8_t* begin = At<const uint8_t*>(md, kMdRoomsBegin);
+    const uint8_t* end = At<const uint8_t*>(md, kMdRoomsEnd);
+    *key = 0xCBF29CE484222325ull;
+    if (!begin || end <= begin || (end - begin) % kRoomSize != 0 || end - begin > kRoomSize * 4096)
+        return false;
+    for (const uint8_t* e = begin; e < end; e += kRoomSize) {
+        for (int at : {0, kRoomPos, kRoomPos + 8, kRoomW, kRoomH, kRoomFloor, kRoomTiles})
+            *key = Mix64(*key, At<uint32_t>(e, at));
+        if (!out)
+            continue;
+        rooms::Room r;
+        r.id = At<uint32_t>(e, 0);
+        r.floor = At<int>(e, kRoomFloor);
+        void* const* tiles = At<void* const*>(e, kRoomTiles);
+        const int w = At<int>(e, kRoomW), h = At<int>(e, kRoomH);
+        const float size = At<float>(e, kRoomTileSize);
+        if (tiles && w > 0 && h > 0 && w <= 512 && h <= 512 && size > 0.0f) {
+            float q[4];
+            memcpy(q, e + kRoomRotation, sizeof(q));
+            const Vec3f pos = At<Vec3f>(e, kRoomPos);
+            const Vec3f off = Rotate(q, At<Vec3f>(e, kRoomOffset));
+            const Vec3f i = Rotate(q, Vec3f{size, 0.0f, 0.0f}), j = Rotate(q, Vec3f{0.0f, 0.0f, size});
+            r.y = pos.y;
+            r.w = w;
+            r.h = h;
+            r.size = size;
+            r.origin = rooms::Pos{pos.x + off.x, pos.z + off.z};
+            r.stepI = rooms::Pos{i.x, i.z};
+            r.stepJ = rooms::Pos{j.x, j.z};
+            r.tiles.resize(static_cast<size_t>(w) * h);
+            for (size_t t = 0; t < r.tiles.size(); ++t)
+                r.tiles[t] = tiles[t] != nullptr;
+        }
+        out->push_back(std::move(r)); // (an empty one too: the plan's rooms are counted as MapData_c's)
+    }
+    return true;
+}
+
+void DropPlan()
+{
+    if (g_planKey == 0 && g_lifts.empty())
+        return;
+    g_plan = rooms::Plan{};
+    g_planKey = 0;
+    g_lifts.clear();
+    for (int k = 0; k < kRoutes; ++k) {
+        g_ways[k] = rooms::Ways{};
+        g_routes[k].clear();
+    }
+    g_goalFloor = INT32_MIN;
+    g_goalsStale = true;
+}
+
+// On the tick: the plan when the rooms have changed, the lifts once a second, the way when you've moved.
+void UpdatePlan(const uint8_t* md, const game::Vec3& me)
+{
+    if (const void* pf = game::CurrentPlayfield(); pf != g_dungeonPlayfield) {
+        g_dungeonPlayfield = pf;
+        g_thingsLogged.clear();
+        g_trip = rooms::Trip{};
+        DropPlan();
+    }
+    if (g_tripEpoch != CharacterEpoch())
+        ReadTrip();
+    if (md && At<void*>(md, kMdGround))
+        g_lastLayout = kOutdoors;
+    uint64_t key = 0;
+    if (!md || At<void*>(md, kMdGround) || !ReadRooms(md, nullptr, &key)) {
+        DropPlan();
+        return;
+    }
+    const bool debug = Cfg().minimap.debug;
+    if (key != g_planKey) {
+        std::vector<rooms::Room> list;
+        ReadRooms(md, &list, &key);
+        std::vector<rooms::Door> doors;
+        for (const dungeon::Door& d : dungeon::Doors())
+            doors.push_back(rooms::Door{{d.at.x, d.at.z}, d.floor});
+        g_plan.Build(std::move(list), doors);
+        g_planKey = key;
+        g_planAt = GetTickCount();
+        g_goalsStale = true;
+        uint64_t layout = 0xCBF29CE484222325ull; // (nothing of this run in it: no pointers)
+        for (const rooms::Room& r : g_plan.Rooms())
+            for (float f : {r.origin.x, r.origin.z, static_cast<float>(r.w), static_cast<float>(r.h), static_cast<float>(r.floor)})
+                layout = Mix64(layout, static_cast<uint32_t>(std::lround(f * 10.0f)));
+        g_layout = std::max(2u, static_cast<uint32_t>(layout ^ (layout >> 32)));
+        Log("[minimap] dungeon: %d rooms, %d door sides", static_cast<int>(g_plan.Rooms().size()), static_cast<int>(doors.size()));
+        if (debug) {
+            dungeon::LogRooms();
+            for (size_t n = 0; n < g_plan.Rooms().size(); ++n) {
+                const rooms::Room& r = g_plan.Rooms()[n];
+                Log("[minimap] map room %u (0x%X) floor %d, tile 0 at %.1f %.1f %.1f, %d x %d of %.1f m, %d walls", r.id & 0xFFFF, r.id, r.floor,
+                    r.origin.x, r.y, r.origin.z, r.w, r.h, r.size, static_cast<int>(g_plan.Walls(n).size()));
+            }
+        }
+    }
+    SettleTrip(md, me);
+    const DWORD now = GetTickCount();
+    if (now - g_thingsAt >= kThingsEveryMs) {
+        g_thingsAt = now;
+        for (const dungeon::Thing& t : dungeon::Things()) {
+            if (debug && g_thingsLogged.size() < 1500 && g_thingsLogged.insert((static_cast<uint64_t>(t.id.type) << 32) | t.id.instance).second)
+                Log("[dungeon] thing %u:%u \"%.60s\" at %.1f %.1f %.1f, template %d, mesh %d", t.id.type, t.id.instance, t.name.c_str(),
+                    t.at.x, t.at.y, t.at.z, n3::GetSkill(t.id, 23), n3::GetSkill(t.id, 12));
+            rooms::LiftKind kind;
+            if (!rooms::LiftOf(t.name, &kind) || std::any_of(g_lifts.begin(), g_lifts.end(), [&](const Lift& l) { return l.id.type == t.id.type && l.id.instance == t.id.instance; }))
+                continue;
+            Lift lift{t.id, {kind, {t.at.x, t.at.z}, 0}};
+            if (!g_plan.FloorOf(lift.lift.at, t.at.y, &lift.lift.floor))
+                lift.lift.floor = At<int>(md, kMdFloor); // (in a niche of no room: seen from the floor you're on)
+            Log("[minimap] lift \"%s\" at %.1f %.1f %.1f, floor %d", t.name.c_str(), t.at.x, t.at.y, t.at.z, lift.lift.floor);
+            g_lifts.push_back(lift);
+            g_goalsStale = true;
+        }
+    }
+    const int floor = At<int>(md, kMdFloor);
+    if (g_goalsStale || floor != g_goalFloor) {
+        const std::vector<rooms::LiftAt> lifts = LiftList();
+        if (rooms::Learn(&g_trip, lifts)) {
+            Log("[minimap] onward is %s", g_trip.onward == rooms::LiftKind::Up ? "up" : "down");
+            g_keptTrip = g_trip;
+            SaveTrip();
+        }
+        std::vector<rooms::Pos> goals[kRoutes];
+        rooms::GoalsOn(g_trip, lifts, floor, &goals[0], &goals[1]);
+        for (int k = 0; k < kRoutes; ++k)
+            g_ways[k] = g_plan.Reach(floor, goals[k]);
+        g_goalFloor = floor;
+        g_goalsStale = false;
+    } else if (std::fabs(me.x - g_routeFrom.x) + std::fabs(me.z - g_routeFrom.z) < kPlanMoveM) {
+        return;
+    }
+    g_routeFrom = rooms::Pos{me.x, me.z};
+    for (int k = 0; k < kRoutes; ++k)
+        g_plan.Route(g_ways[k], g_routeFrom, &g_routes[k]);
+}
+
+// The line from (x0, y0) to (x1, y1) cut to the map's circle, `width` px thick. Between Begin(g_flat) and End.
+void FlatLine(float x0, float y0, float x1, float y1, float width, uint32_t argb, float cx, float cy, float r)
+{
+    const float dx = x1 - x0, dy = y1 - y0, fx = x0 - cx, fy = y0 - cy;
+    const float a = dx * dx + dy * dy, b = 2.0f * (fx * dx + fy * dy), c = fx * fx + fy * fy - r * r, d = b * b - 4.0f * a * c;
+    if (a < 0.0001f || d <= 0.0f)
+        return;
+    const float root = std::sqrt(d), t0 = std::max(0.0f, (-b - root) / (2.0f * a)), t1 = std::min(1.0f, (-b + root) / (2.0f * a));
+    if (t0 >= t1)
+        return;
+    const float len = std::sqrt(a), hx = -dy / len * width * 0.5f, hy = dx / len * width * 0.5f;
+    const float ax = x0 + dx * t0, ay = y0 + dy * t0, bx = x0 + dx * t1, by = y0 + dy * t1;
+    Vertex v[4] = {V(ax + hx, ay + hy, argb), V(bx + hx, by + hy, argb), V(bx - hx, by - hy, argb), V(ax - hx, ay - hy, argb)};
+    RenderFan(*RenderInstance, kFvf, v, 4, 0);
+}
+
+// The walls of the rooms the map shows.
+void Walls(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
+{
+    const uint8_t* begin = At<const uint8_t*>(md, kMdRoomsBegin);
+    const uint8_t* end = At<const uint8_t*>(md, kMdRoomsEnd);
+    const std::vector<rooms::Room>& list = g_plan.Rooms();
+    if (!begin || end <= begin || static_cast<size_t>(end - begin) != list.size() * kRoomSize || !Begin(viewport, g_flat, nullptr))
+        return;
+    const int floor = At<int>(md, kMdFloor);
+    const bool knowAll = md[kMdKnowAll] != 0;
+    for (size_t n = 0; n < list.size(); ++n) {
+        const uint8_t* room = begin + n * kRoomSize;
+        if (At<uint32_t>(room, 0) != list[n].id || list[n].floor != floor || ((At<uint32_t>(room, kRoomArgb) & 0xFFFFFF) == 0 && !knowAll))
+            continue;
+        for (const rooms::Wall& w : g_plan.Walls(n))
+            FlatLine(cx + (w.a.x - me.x) * ppm, cy - (w.a.z - me.z) * ppm, cx + (w.b.x - me.x) * ppm, cy - (w.b.z - me.z) * ppm, kWallPx,
+                     kWallArgb, cx, cy, r);
+    }
+    End(viewport, g_flat);
+}
+
+// The ways onward (teal) and back (amber) as thin dashed lines; onward over the other.
+void RouteLines(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
+{
+    if (At<int>(md, kMdFloor) != g_goalFloor || !Begin(viewport, g_flat, nullptr))
+        return;
+    for (int k = kRoutes - 1; k >= 0; --k) {
+        std::vector<rooms::Pos> line;
+        for (const rooms::Pos& p : g_routes[k])
+            line.push_back(rooms::Pos{cx + (p.x - me.x) * ppm, cy - (p.z - me.z) * ppm});
+        for (const rooms::Wall& d : rooms::Dashes(line, rooms::kDashOnPx, rooms::kDashOffPx))
+            FlatLine(d.a.x, d.a.z, d.b.x, d.b.z, rooms::kDashWidthPx, 0xFF000000 | (k ? rooms::kBackRgb : rooms::kOnwardRgb), cx, cy, r);
+    }
+    End(viewport, g_flat);
 }
 
 // --- outdoors: the ground -------------------------------------------------------------------
@@ -1804,6 +2104,27 @@ void Frame(void* viewport, float left, float top, int w, int h, float r)
          w * k, h * k, 0xFFFFFFFF);
 }
 
+// The lifts on your floor, and where you came in (in a dungeon with lifts).
+void Lifts(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
+{
+    const int floor = At<int>(md, kMdFloor);
+    std::vector<rooms::LiftAt> marks = LiftList();
+    if (!marks.empty() && g_trip.entered)
+        marks.insert(marks.begin(), rooms::LiftAt{rooms::LiftKind::Exit, g_trip.entrance, g_trip.entryFloor});
+    for (const rooms::LiftAt& l : marks) {
+        const float x = cx + (l.at.x - me.x) * ppm, y = cy - (l.at.z - me.z) * ppm;
+        if (l.floor != floor || (x - cx) * (x - cx) + (y - cy) * (y - cy) > (r - 8.0f) * (r - 8.0f))
+            continue;
+        const bool sided = l.kind == rooms::LiftKind::Up || l.kind == rooms::LiftKind::Down;
+        const bool back = l.kind == rooms::LiftKind::Exit || (sided && g_trip.onward != rooms::LiftKind::Other && l.kind != g_trip.onward);
+        void*& art = g_liftArt[static_cast<int>(l.kind)][back];
+        if (!art)
+            art = MakeArt("clarity_minimap_lift", rooms::PaintLift(l.kind, back), rooms::kLiftArt);
+        constexpr float s = rooms::kLiftArt;
+        Blit(viewport, art, std::round(x - s * 0.5f), std::round(y - s * 0.5f), s, s, 0.0f, 1.0f, 1.0f, 0xFFFFFFFF);
+    }
+}
+
 void __fastcall Render(void* view, void* /*edx*/, void* viewport, float /*alpha*/, unsigned /*flags*/)
 {
     if (!viewport || !*RenderInstance)
@@ -1852,10 +2173,14 @@ void __fastcall Render(void* view, void* /*edx*/, void* viewport, float /*alpha*
             g_pan = Pan{}; // you moved: centred on you again
         }
         const game::Vec3 centre{me.x + g_pan.x, me.y, me.z + g_pan.z}; // the map's centre
-        if (At<void*>(md, kMdGround))
+        if (At<void*>(md, kMdGround)) {
             Ground(viewport, md, centre, cx, cy, r, ppm);
-        else
+        } else {
             Rooms(viewport, md, centre, cx, cy, r, ppm);
+            Walls(viewport, md, centre, cx, cy, r, ppm);
+            RouteLines(viewport, md, centre, cx, cy, r, ppm);
+            Lifts(viewport, md, centre, cx, cy, r, ppm);
+        }
         Markers(viewport, md, centre, cx, cy, r, ppm);
         youX = cx - g_pan.x * ppm;
         youY = cy + g_pan.z * ppm;
@@ -2095,8 +2420,12 @@ void Update(HWND hwnd)
     const DWORD now = GetTickCount();
     if (now - g_markersAt >= kMarkersEveryMs) {
         g_markersAt = now;
-        if (const void* n3 = N3Instance())
+        if (const void* n3 = N3Instance()) {
             RefreshMarkers(n3);
+            float pos[3] = {};
+            CharPosition(n3, pos);
+            UpdatePlan(g_mapData ? static_cast<const uint8_t*>(*g_mapData) : nullptr, game::Vec3{pos[0], pos[1], pos[2]});
+        }
     }
 }
 
@@ -2514,6 +2843,8 @@ bool Install()
         Log("[minimap] disabled");
         return false;
     }
+    n3::Init();      // (these two: the walls' doors and the lifts; the minimap works without them)
+    dungeon::Init();
     g_resolved = true;
     if (uint8_t* get = FindUnique(SIG_MAPDATA_GET, "MapData_c getter"))
         g_mapData = *reinterpret_cast<void***>(get + 2);

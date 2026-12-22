@@ -8,6 +8,7 @@
 #include "../../src/core/canvas.h"
 #include "../../src/features/actionbars/ab_paint.h"
 #include "../../src/features/buffs/buff_paint.h"
+#include "../../src/features/minimap/mm_rooms.h"
 #include "../../src/features/missionmap/mm_list.h"
 #include "../../src/features/missionmap/mm_marker.h"
 #include "../../src/features/mishroll/mr_paint.h"
@@ -680,6 +681,110 @@ void LootScene(const std::wstring& path)
         wprintf(L"%ls\n", path.c_str());
 }
 
+// A made-up mission on the minimap, its rooms walled: the floor you came in on (down is onward, back is out), then the
+// last one (no lift further down: the boss's is onward, back is up) (the colours and
+// widths of minimap.cpp).
+void DungeonScene(const std::wstring& path)
+{
+    namespace mr = prk::minimap::rooms;
+    auto room = [](uint32_t id, float x, float z, std::vector<const char*> rows) {
+        mr::Room r;
+        r.id = id;
+        r.size = 2.0f;
+        r.w = static_cast<int>(strlen(rows[0]));
+        r.h = static_cast<int>(rows.size());
+        r.origin = {x + 1.0f, z + 1.0f};
+        r.stepI = {2.0f, 0.0f};
+        r.stepJ = {0.0f, 2.0f};
+        for (const char* row : rows)
+            for (const char* c = row; *c; ++c)
+                r.tiles.push_back(*c == '#');
+        return r;
+    };
+    std::vector<mr::Room> list = {
+        room(0, 0, 0, {"####################", "####################", "####................", "####................", "####................",
+                       "####................", "####................", "####................", "####................", "####................",
+                       "####................", "####................", "####################", "####################"}), // the hallway, C-shaped
+        room(1, 8, 4, {"########", "########", "########", "########", "########"}),
+        room(2, 24, 4, {"########", "########", "########", "########", "########"}),
+        room(3, 8, 14, {"##########", "##########", "##########", "##########", "##########"}),
+        room(4, 28, 14, {"######", "######", "######", "######", "######"}),
+        room(5, -10, 6, {"#####", "#####", "#####", "#####", "#####", "#####"}),
+        room(6, 40, 20, {"#####", "#####", "#####", "#####", "#####"}),
+        room(7, 10, 28, {"######", "######", "######", "######"}),
+        room(8, 24, 28, {"#######", "#######", "##.....", "##....."}),
+    };
+    const std::vector<mr::Door> doors = {{{15, 4}, 0}, {{33, 4}, 0}, {{8, 19}, 0}, {{28, 19}, 0}, {{0, 11}, 0}, {{40, 25}, 0}, {{15, 28}, 0}, {{27, 28}, 0}};
+    mr::Plan plan;
+    plan.Build(list, doors);
+    mr::Trip trip;
+    trip.entered = true;
+    trip.entrance = {14, 33};
+    const std::vector<mr::LiftAt> floors[2] = {{{mr::LiftKind::Down, {46, 27}, 0}}, {{mr::LiftKind::Boss, {-6, 14}, 0}, {mr::LiftKind::Up, {46, 27}, 0}}};
+    const mr::Pos me{36, 10};
+    mr::Learn(&trip, floors[0]);
+    constexpr float r = 120.0f, ppm = 4.0f;
+    constexpr int side = 270;
+    Canvas c;
+    c.Reset(side * 2, side);
+    Backdrop(c);
+    const mr::Pos mid{22, 16};
+    for (int n = 0; n < 2; ++n) {
+        Canvas m;
+        m.Reset(side, side);
+        const float cx = side * 0.5f, cy = side * 0.5f;
+        auto X = [&](mr::Pos p) { return cx + (p.x - mid.x) * ppm; };
+        auto Y = [&](mr::Pos p) { return cy - (p.z - mid.z) * ppm; };
+        m.RoundRect(0, 0, side, side, 0, 0x000000, 0x000000, 1.0f);
+        for (size_t k = 0; k < list.size(); ++k)
+            for (int j = 0; j < list[k].h; ++j)
+                for (int i = 0; i < list[k].w; ++i)
+                    if (list[k].tiles[static_cast<size_t>(j) * list[k].w + i]) {
+                        const mr::Pos p{list[k].origin.x + 2.0f * i, list[k].origin.z + 2.0f * j};
+                        const uint32_t v = 0x3A + ((i * 7 + j * 13) % 5) * 3;
+                        m.RoundRect(X(p) - ppm, Y(p) - ppm, X(p) + ppm, Y(p) + ppm, 0, v << 16 | v << 8 | (v + 6), v << 16 | v << 8 | (v + 6), 1.0f);
+                    }
+        for (size_t k = 0; k < list.size(); ++k)
+            for (const mr::Wall& w : plan.Walls(k))
+                m.Line(X(w.a), Y(w.a), X(w.b), Y(w.b), 1.5f, 0xC4CCD2, 0.9f);
+        trip.entryFloor = n ? -1 : 0; // (the second picture is another floor)
+        std::vector<mr::Pos> goals[2];
+        mr::GoalsOn(trip, floors[n], 0, &goals[0], &goals[1]);
+        for (int way = 1; way >= 0; --way) {
+            std::vector<mr::Pos> found, l;
+            plan.Route(plan.Reach(0, goals[way]), me, &found);
+            for (const mr::Pos& p : found)
+                l.push_back({X(p), Y(p)});
+            for (const mr::Wall& d : mr::Dashes(l, mr::kDashOnPx, mr::kDashOffPx))
+                m.Line(d.a.x, d.a.z, d.b.x, d.b.z, mr::kDashWidthPx, way ? mr::kBackRgb : mr::kOnwardRgb, 1.0f);
+        }
+        std::vector<mr::LiftAt> marks = floors[n];
+        if (!n)
+            marks.push_back({mr::LiftKind::Exit, trip.entrance, 0});
+        for (const mr::LiftAt& l : marks) {
+            const std::vector<uint32_t> art = mr::PaintLift(l.kind, l.kind == mr::LiftKind::Up || l.kind == mr::LiftKind::Exit);
+            for (int y = 0; y < mr::kLiftArt; ++y)
+                for (int x = 0; x < mr::kLiftArt; ++x) {
+                    const uint32_t v = art[static_cast<size_t>(y) * mr::kLiftArt + x];
+                    m.Blend(static_cast<int>(X(l.at)) - mr::kLiftArt / 2 + x, static_cast<int>(Y(l.at)) - mr::kLiftArt / 2 + y, v & 0xFFFFFF, (v >> 24) / 255.0f);
+                }
+        }
+        m.Polygon({{X(me), Y(me) - 5}, {X(me) + 4, Y(me) + 4}, {X(me) - 4, Y(me) + 4}}, 0xFFECAA, 1.0f);
+        for (int y = 0; y < side; ++y)
+            for (int x = 0; x < side; ++x) {
+                const float d = std::hypot(x + 0.5f - cx, y + 0.5f - cy);
+                const float* p = &m.px[(static_cast<size_t>(y) * side + x) * 4];
+                auto b = [&](int k) { return static_cast<uint32_t>(std::clamp(p[k], 0.0f, 1.0f) * 255.0f + 0.5f); };
+                c.Blend(n * side + x, y, b(0) << 16 | b(1) << 8 | b(2), std::clamp(r + 0.5f - d, 0.0f, 1.0f));
+                c.Blend(n * side + x, y, 0x3C4248, std::clamp(d - r - 1.5f, 0.0f, 1.0f) * std::clamp(r + 9.5f - d, 0.0f, 1.0f));
+            }
+    }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
 // The /clarity window's content: some features on, some off, the pointer over one.
 // The damage meter: a fight, a larger window with everyone, one dealer's sources, a list to scroll, and empty.
 void MeterScene(const std::wstring& path)
@@ -844,6 +949,7 @@ int wmain(int argc, wchar_t** argv)
     AurasScene(dir + L"\\auras.png");
     LootScene(dir + L"\\lootroll.png");
     MenuScene(dir + L"\\clarity_menu.png");
+    DungeonScene(dir + L"\\minimap_dungeon.png");
     MeterScene(dir + L"\\damage_meter.png");
     TeamLootScene(dir + L"\\teamloot.png");
     Scene(dir + L"\\actionbars.png", 1.0f, false);

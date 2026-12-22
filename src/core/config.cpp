@@ -673,6 +673,7 @@ void LoadConfig()
         m.zoom = std::clamp(ReadFloat(L"Minimap", L"Zoom", dm.zoom), 0.75f, 1.5f);
         m.x = ReadFloat(L"Minimap", L"X", dm.x);
         m.y = ReadFloat(L"Minimap", L"Y", dm.y);
+        m.debug = ReadFloat(L"Minimap", L"Debug", dm.debug) != 0.0f;
     }
 
     {

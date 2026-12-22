@@ -41,7 +41,8 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
 - **Minimap** (off by default: Options > Clarity > Minimap): a round map in place of the game's local map.
   - It draws what the game's local map draws, at the same scale: dungeon rooms, outdoor ground, and the same markers and arrows. They update as often as the game's do.
   - A compass on its frame: N, E, S and W, a light marker on the outer rim pointing the way you face, and a gold marker on the inner ring pointing at your mission when it's in the same playfield.
-  - **+ / −** zoom from 75% to 150%. The **layers** button switches to the planet map, the one you picked in the game's planet map window. There, + and − step through its levels like the planet map's own zoom. Inside a dungeon or building, it shows where you went in, or the dungeon's own map if your map pack has one.
+  - **+ / −** zoom from 75% to 150%.
+  - Indoors, walls round each room, open at the doors. In missions with several floors, badges for the lifts (up, down, boss) and the way out, and the shortest way as dashed lines: teal onward (the lift going the way the first floor's does, or the boss's), amber back (the other lift, or out).
   - Drag it to move it. Once it's locked, dragging inside it looks around, and a click centres it on you again.
   - The game's map button and key show and hide it, and its own local map window stays closed. The planet map still opens.
   - Settings: Enabled, Locked, Size and Opacity.
@@ -112,7 +113,7 @@ Open **Options → Clarity** in game, or edit `Clarity.ini` while the game runs:
 - `[Nameplates]`: on/off, style, sizes, opacity, overlapping, which plates (players, NPCs, pets), and the Modern style's options;
 - `[Bars]`: the frames: on/off, locked, size, and where each frame is; the timer bars: locked and where they are;
 - `[Effects]`: hiding the alien smoke, other scenery effects by id, the alien mission map's green rooms, and the advanced mission terminal layout;
-- `[Minimap]`: on/off, locked, shown, size, opacity, zoom, layer, the planet map's level, and where it is;
+- `[Minimap]`: on/off, locked, shown, size, opacity, zoom, where it is, and the way through the last mission;
 - `[ActionBars]`: on/off, locked, how many bars sit in the frame, hiding empty slots, hotkeys, XP bars, and where the frame is;
 - `[Buffs]`: on/off, locked, shown, opacity, direction, and where the frame is and how big; the missing buff alert: on/off, locked, size (each character keeps its own, with what it watches and where the boxes are, in `Prefs/<account>/Char<id>/Clarity.ini`).
 

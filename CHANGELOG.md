@@ -2,6 +2,15 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.36
+
+### Minimap
+- **Rooms have walls.** Indoors, every room on the minimap is outlined, with gaps where the doors are.
+- **Lifts are marked in missions**: a badge with an arrow for up or down, and a red crown for a boss lift.
+- **The shortest way is drawn as dashed lines.** Teal leads onward: the lift that goes the same way as the one on the first floor, or the boss lift if there isn't one. Amber leads back: the other lift, or on the first floor the way out.
+- Clarity remembers which way is onward if you relog inside a mission.
+- Missions with only one floor have no lifts, so no lines are drawn there.
+
 ## 0.1.35
 
 ### Damage Meter

@@ -20,6 +20,7 @@
 #include "../../core/n3.h"
 #include "../../core/signatures.h"
 #include "../../core/threat.h"
+#include "../meter/meter.h"
 #include "../nameplates/nameplates.h"
 
 #include <windows.h>
@@ -791,6 +792,8 @@ void __fastcall Hook_Combat(void* self, void* /*edx*/, int event, uint8_t* targe
     g_combatAttacker = attacker;
     g_origCombat(self, event, target, amount, attacker, special, damageType, hitType, extra);
     g_combatAttacker = nullptr;
+    // (special: the special attack's name in the events that have one, as the client's callers pass it)
+    meter::OnCombat(event, target, amount, attacker, reinterpret_cast<const char*>(special), hitType);
 
     // A miss on us is an attack too (the nameplates' marker).
     if (event == kEventMissed && amount && target && attacker && Field<uint8_t>(target, kDynelIsClientChar) &&

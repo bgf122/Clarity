@@ -229,6 +229,11 @@ const char kDefaultIni[] =
     "LootPopup=1\n"
     "LootX=-1\n"
     "LootY=-1\n"
+    "; 1 = loot options in the team window: the team's loot rule (.team loot, for its leader) and your automatic passes\n"
+    "TeamLoot=1\n"
+    "; Pass by itself on loot rolls up to a rarity: 0 = none, 1 = grey, 2 = white, 3 = green, 4 = blue, 5 = purple (and\n"
+    "; everything below it; needs LootPopup=1 and TeamLoot=1); an item whose rarity the game doesn't say is left to you\n"
+    "LootPassUpTo=0\n"
     "; 1 = log each scenery effect's id once (to find one to hide), each map room-tile size, and the\n"
     "; mission map's missions and window\n"
     "Debug=0\n"
@@ -640,6 +645,8 @@ void LoadConfig()
         e.alienMapTest = ReadFloat(L"Effects", L"AlienMapTest", de.alienMapTest) != 0.0f;
         e.missionMap = ReadFloat(L"Effects", L"MissionMap", de.missionMap) != 0.0f;
         e.lootPopup = ReadFloat(L"Effects", L"LootPopup", de.lootPopup) != 0.0f;
+        e.teamLoot = ReadFloat(L"Effects", L"TeamLoot", de.teamLoot) != 0.0f;
+        e.lootPassUpTo = std::clamp(static_cast<int>(ReadFloat(L"Effects", L"LootPassUpTo", static_cast<float>(de.lootPassUpTo))), 0, 5);
         wchar_t list[256];
         ReadString(L"Effects", L"Hide", L"", list, 256);
         e.hideCount = 0;

@@ -10,7 +10,7 @@ namespace prk::wndproc {
 
 namespace {
 
-constexpr int kMaxHandlers = 16;
+constexpr int kMaxHandlers = 24;
 Handler g_handlers[kMaxHandlers];
 const char* g_names[kMaxHandlers];
 std::atomic<int> g_count{0};

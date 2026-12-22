@@ -4,6 +4,8 @@
 
 #include <windows.h>
 
+#include <cstring>
+
 namespace prk::n3 {
 
 namespace {
@@ -37,6 +39,15 @@ using GetAttackingFn = bool(__thiscall*)(void* self, game::Identity& out);
 using CurrentTargetFn = game::Identity*(__thiscall*)(void* self, game::Identity* ret);
 using TargetTargetFn = game::Identity*(__thiscall*)(void* self, game::Identity* ret, game::Identity& target);
 TargetTargetFn g_targetTarget;
+void(__thiscall* g_clientPet)(const void* self, game::Identity* ret, int index);
+struct TeamList { // std::vector<TeamEntry_t*>
+    uint8_t** first;
+    uint8_t** last;
+};
+constexpr int kEntryName = 0x00, kEntryId = 0x1C; // TeamEntry_t: a std::string, an Identity (GUI 0x10102610)
+constexpr int kRaidTeams = 6;
+const TeamList*(__thiscall* g_teamList)(void* self, int team); // one of the raid's teams; without a raid, yours; null: no team
+bool(__thiscall* g_inRaid)(void* self);
 using VicinityListFn = void(__thiscall*)(const void* playfield, void* vector, const game::Vec3& pos, float radius, uint32_t type);
 VicinityListFn g_vicinityList;
 GetPosFn g_getPos;
@@ -50,6 +61,9 @@ GetColorFn g_getColor;
 InstanceFn g_instance;
 GetSkillFn g_getSkill;
 GetNameFn g_getName;
+GetNameFn g_getRarityColor; // (the same signature)
+using ParseHtmlColorFn = uint32_t(__cdecl*)(const GameString& name);
+ParseHtmlColorFn g_parseHtmlColor;
 GetTitleFn g_getTitle;
 GetClanFn g_getClan;
 IsNpcFn g_isNpc;
@@ -88,10 +102,17 @@ bool Init()
     ok &= Resolve(g_consider,"Interfaces.dll", "?N3Msg_Consider@N3InterfaceModule_t@@QBE?AW4Consider_e@@ABVIdentity_t@@AAM@Z");
     ok &= Resolve(g_fontSystem, "GUI.dll", "?GetInstance@FontSystem_t@@SAPAV1@XZ");
     ok &= Resolve(g_getColor, "GUI.dll", "?GetColor@FontSystem_t@@QBEHW4ColorCode_e@@@Z");
+    // Rarity colours: optional, RarityRgb says 0 without them.
+    Resolve(g_getRarityColor, "Interfaces.dll", "?N3Msg_GetRarityColor@N3InterfaceModule_t@@QBEPBDABVIdentity_t@@0@Z");
+    Resolve(g_parseHtmlColor, "GUI.dll", "?ParseHTMLColor@HTMLParser_c@@SAIABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z");
     // Targets (the bars): optional, FightTarget / SelectedTarget report none without them.
     Resolve(g_getAttacking, "Interfaces.dll", "?N3Msg_GetAttackingID@N3InterfaceModule_t@@QBE_NAAVIdentity_t@@@Z");
     Resolve(g_inputConfig, "GUI.dll", "?GetInstance@InputConfig_t@@SAPAV1@XZ");
     Resolve(g_currentTarget, "GUI.dll", "?GetCurrentTarget@InputConfig_t@@QBE?AVIdentity_t@@XZ");
+    Resolve(g_clientPet, "Interfaces.dll", "?N3Msg_GetClientPetID@N3InterfaceModule_t@@QBE?AVIdentity_t@@H@Z");
+    Resolve(g_teamList, "Interfaces.dll",
+            "?N3Msg_GetTeamMemberList@N3InterfaceModule_t@@QAEPAV?$vector@PAVTeamEntry_t@@V?$allocator@PAVTeamEntry_t@@@std@@@std@@H@Z");
+    Resolve(g_inRaid, "Interfaces.dll", "?N3Msg_IsInRaidTeam@N3InterfaceModule_t@@QAE_NXZ");
     Resolve(g_targetTarget, "Interfaces.dll", "?N3Msg_GetTargetTarget@N3InterfaceModule_t@@QAE?AVIdentity_t@@AAV2@@Z");
     Resolve(g_vicinityList, "N3.dll",
             "?GetVicinityDynelList@n3Playfield_t@@QBEXAAV?$vector@PAVn3Dynel_t@@V?$allocator@PAVn3Dynel_t@@@std@@@std@@ABVVector3_t@@MW4TypeID_e@@@Z");
@@ -111,6 +132,23 @@ std::string Name(const game::Identity& id)
     const game::Identity none{0, 0};
     const char* s = m ? g_getName(m, id, none) : nullptr;
     return s ? s : "";
+}
+
+uint32_t RarityRgb(const game::Identity& item)
+{
+    void* m = Module();
+    if (!m || !g_getRarityColor || !g_parseHtmlColor)
+        return 0;
+    const game::Identity none{0, 0};
+    const char* name = g_getRarityColor(m, item, none);
+    const size_t len = name ? std::strlen(name) : 0;
+    if (!len || len > 15)
+        return 0;
+    GameString s{}; // (short: kept in the string itself, nothing to free)
+    std::memcpy(s.bx.buf, name, len + 1);
+    s.size = static_cast<uint32_t>(len);
+    s.res = 15;
+    return g_parseHtmlColor(s) & 0xFFFFFF;
 }
 
 std::string Title(const game::Identity& id)
@@ -229,6 +267,44 @@ bool TargetOf(const game::Identity& target, game::Identity* out)
         return false;
     *out = id;
     return true;
+}
+
+bool ClientPet(int index, game::Identity* out)
+{
+    void* m = Module();
+    if (!m || !g_clientPet)
+        return false;
+    game::Identity id{0, 0};
+    g_clientPet(m, &id, index);
+    if (id.type == 0 || id.instance == 0)
+        return false;
+    *out = id;
+    return true;
+}
+
+uint32_t PetOwner(const game::Identity& id)
+{
+    const int owner = GetSkill(id, kStatPetMaster);
+    return owner == kNoValue ? 0 : static_cast<uint32_t>(owner);
+}
+
+bool InMyTeam(uint32_t instance, std::string* name)
+{
+    void* m = Module();
+    if (!m || !g_teamList || !instance)
+        return false;
+    const int teams = g_inRaid && g_inRaid(m) ? kRaidTeams : 1;
+    for (int i = 0; i < teams; ++i) {
+        const TeamList* list = g_teamList(m, i);
+        for (uint8_t** p = list ? list->first : nullptr; p && p != list->last; ++p) {
+            if (!*p || reinterpret_cast<const game::Identity*>(*p + kEntryId)->instance != instance)
+                continue;
+            const auto* s = reinterpret_cast<const GameString*>(*p + kEntryName);
+            name->assign(s->c_str(), s->size);
+            return true;
+        }
+    }
+    return false;
 }
 
 uint32_t ColorOf(int colorCode)

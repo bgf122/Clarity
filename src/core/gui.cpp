@@ -752,6 +752,35 @@ void Upload(Surface& s, const gfx::Canvas& c, const RECT* part)
     }
 }
 
+void UploadChanged(Surface& s, gfx::Canvas&& c, gfx::Canvas& last)
+{
+    if (s.drawn.empty() || last.w != c.w || last.h != c.h) {
+        Upload(s, c);
+        last = std::move(c);
+        return;
+    }
+    RECT part{c.w, c.h, 0, 0};
+    const size_t rowFloats = static_cast<size_t>(c.w) * 4;
+    for (int y = 0; y < c.h; ++y) {
+        const float* a = &c.px[y * rowFloats];
+        const float* b = &last.px[y * rowFloats];
+        if (std::memcmp(a, b, rowFloats * sizeof(float)) == 0)
+            continue;
+        int x0 = 0, x1 = c.w;
+        while (x0 < x1 && std::memcmp(a + x0 * 4, b + x0 * 4, 4 * sizeof(float)) == 0)
+            ++x0;
+        while (x1 > x0 && std::memcmp(a + (x1 - 1) * 4, b + (x1 - 1) * 4, 4 * sizeof(float)) == 0)
+            --x1;
+        part.left = std::min<LONG>(part.left, x0);
+        part.right = std::max<LONG>(part.right, x1);
+        part.top = std::min<LONG>(part.top, y);
+        part.bottom = y + 1;
+    }
+    if (part.right > part.left)
+        Upload(s, c, &part);
+    last = std::move(c);
+}
+
 namespace {
 
 bool DecodePixel(const uint8_t* p, int format, uint32_t* rgb, float* alpha)

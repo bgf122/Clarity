@@ -92,7 +92,8 @@ using GroupPrintFn = void(__thiscall*)(void* node, void* group, int unknown, con
 
 using CommandFn = int(__thiscall*)(void* self, int context, const GameString* line);
 CommandFn g_commandOriginal = nullptr;
-CommandHandler g_commandHandlers[4] = {};
+constexpr int kMaxCommandHandlers = 8;
+CommandHandler g_commandHandlers[kMaxCommandHandlers] = {};
 int g_commandHandlerCount = 0;
 
 int __fastcall Hook_Command(void* self, void* /*edx*/, int context, const GameString* line)
@@ -117,8 +118,10 @@ constexpr uint32_t kVicinityId = 0x40000002;
 constexpr int kGroupMap = 0x1C, kGroupName = 0x28, kGroupId = 0x48, kGroupAvailable = 0x54;
 constexpr int kNodeKey = 0x0C, kNodeGroup = 0x28, kNodeIsNil = 0x2D;
 
-// The group whose id is (id, 0), walking the controller's map (each node once; at most a few hundred).
-void* FindGroup(uint32_t id)
+// The first group `is` picks (by its id's two halves), walking the controller's map (each node once; at most a few
+// hundred).
+template <typename Is>
+void* FindGroup(Is&& is)
 {
     auto* controller = static_cast<uint8_t*>(g_groups ? g_groups() : nullptr);
     if (!controller)
@@ -133,7 +136,7 @@ void* FindGroup(uint32_t id)
     while (depth > 0 && seen++ < 4096) {
         uint8_t* node = stack[--depth];
         auto* group = *reinterpret_cast<uint8_t**>(node + kNodeGroup);
-        if (group && *reinterpret_cast<uint32_t*>(group + kGroupId) == id && *reinterpret_cast<uint32_t*>(group + kGroupId + 4) == 0)
+        if (group && is(group, *reinterpret_cast<uint32_t*>(group + kGroupId), *reinterpret_cast<uint32_t*>(group + kGroupId + 4)))
             return group;
         for (int side : {0, 8}) {
             uint8_t* child = *reinterpret_cast<uint8_t**>(node + side);
@@ -142,6 +145,16 @@ void* FindGroup(uint32_t id)
         }
     }
     return nullptr;
+}
+
+// A channel's group. As the game's /t (GUI 0x1009C8D7), the first available group of the channel's type, the low byte
+// of its id's second half: 0x82 team, 0x8F raid (the types' colours, "ctch_team" / "ctch_raid": GUI 0x10085320).
+void* ChannelGroup(Channel channel)
+{
+    if (channel == Channel::Vicinity)
+        return FindGroup([](const uint8_t*, uint32_t a, uint32_t b) { return a == kVicinityId && b == 0; });
+    const uint32_t type = channel == Channel::Team ? 0x82u : 0x8Fu;
+    return FindGroup([type](const uint8_t* group, uint32_t, uint32_t b) { return group[kGroupAvailable] && (b & 0xFF) == type; });
 }
 
 // [Chat] Debug=1: every line a chat window prints goes into the log as it came, HTML and links included (to
@@ -226,17 +239,29 @@ bool Init()
 
 void AddCommandHandler(CommandHandler handler)
 {
-    if (handler && g_commandHandlerCount < 4)
+    if (handler && g_commandHandlerCount < kMaxCommandHandlers)
         g_commandHandlers[g_commandHandlerCount++] = handler;
 }
 
 bool Say(const char* text)
 {
+    return SayIn(Channel::Vicinity, text);
+}
+
+bool CanSay(Channel channel)
+{
+    const void* group = g_send ? ChannelGroup(channel) : nullptr;
+    return group && static_cast<const uint8_t*>(group)[kGroupAvailable];
+}
+
+bool SayIn(Channel channel, const char* text)
+{
     if (!g_send || !text || !*text)
         return false;
-    void* vicinity = FindGroup(kVicinityId);
-    if (!vicinity || !static_cast<uint8_t*>(vicinity)[kGroupAvailable]) {
-        Log("[chat] vicinity %s - not said: %s", vicinity ? "not available" : "not found", text);
+    void* group = ChannelGroup(channel);
+    if (!group || !static_cast<uint8_t*>(group)[kGroupAvailable]) {
+        const char* name = channel == Channel::Team ? "team" : channel == Channel::Raid ? "raid" : "vicinity";
+        Log("[chat] %s %s - not said: %s", name, group ? "not available" : "not found", text);
         return false;
     }
     GameString line;
@@ -244,7 +269,7 @@ bool Say(const char* text)
     TextMacro macro;
     SetEmpty(macro.s1);
     SetEmpty(macro.s2);
-    g_send(vicinity, 0, &line, 0, &macro);
+    g_send(group, 0, &line, 0, &macro);
     return true;
 }
 

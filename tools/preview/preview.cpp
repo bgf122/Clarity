@@ -14,6 +14,8 @@
 #include "../../src/features/auras/au_paint.h"
 #include "../../src/features/lootroll/lr_paint.h"
 #include "../../src/features/menu/cm_paint.h"
+#include "../../src/features/meter/dm_paint.h"
+#include "../../src/features/teamloot/tl_paint.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -603,7 +605,10 @@ void LootScene(const std::wstring& path)
     rows[0].seconds = 166;
     rows[1].v.name = L"Kyr'Ozch Data Core, a long name that won't fit in the row";
     rows[1].v.ql = 230;
-    rows[1].v.nameRgb = 0xFF9B4FD8;
+    rows[0].v.nameRgb = 0xFFFFFFFF; // (the game's TextColors.xml: normal, quest, unknown, exotic; below: trash, social)
+    rows[1].v.nameRgb = 0xFF219CFF;
+    rows[2].v.nameRgb = 0xFFDEDE42;
+    rows[3].v.nameRgb = 0xFFF3AF67;
     rows[1].v.buttons = {L"Need", L"Greed", L"Pass"};
     rows[1].v.hover = 1;
     rows[1].v.pressed = 1;
@@ -628,6 +633,8 @@ void LootScene(const std::wstring& path)
     results[0].lines = {{L"You", lp::kNeed, 73, true, true}, {L"Sarky", lp::kNeed, 1}, {L"Virtuelle", lp::kGreed, 81}};
     results[1].name = L"Ring of Zern";
     results[1].ql = 9;
+    results[0].nameRgb = 0xFF909090;
+    results[1].nameRgb = 0xFFFB93C6;
     results[1].lines = {{L"Megavoltz", lp::kNeed, 76, true}, {L"You", lp::kNeed, 48, false, true}, {L"Virtuelle", lp::kGreed, 14},
                         {L"Goldbeam", lp::kPass, 0}};
     const int pad = 16, gap = 4, top = 70;
@@ -674,6 +681,67 @@ void LootScene(const std::wstring& path)
 }
 
 // The /clarity window's content: some features on, some off, the pointer over one.
+// The damage meter: a fight, a larger window with everyone, one dealer's sources, a list to scroll, and empty.
+void MeterScene(const std::wstring& path)
+{
+    namespace dm = prk::meter;
+    namespace dp = prk::meter::paint;
+    dp::EnsureFonts();
+    dm::Data d;
+    struct Sample {
+        const wchar_t* name;
+        dm::Who who;
+        std::vector<std::pair<const wchar_t*, int>> hits;
+    };
+    const std::vector<Sample> samples = {
+        {L"Hexafix", dm::Who::Player, {{L"Regular hits", 389474}, {L"Fast Attack", 70695}, {L"Nanos", 102760}}},
+        {L"Neonblade", dm::Who::You, {{L"Regular hits", 1693966}, {L"Nanos", 555611}, {L"Fast Attack", 219867}, {L"Brawling", 196326}, {L"Damage shield", 1508}, {L"Pet: Rusty", 8400}}},
+        {L"Tradewind", dm::Who::Player, {{L"Regular hits", 121681}, {L"Nanos", 91466}, {L"Burst", 42596}}},
+        {L"Gearhart", dm::Who::Player, {{L"Regular hits", 134985}, {L"Pet: Clanker", 73715}, {L"Fling Shot", 25459}}},
+        {L"Averylongcharactername", dm::Who::Player, {{L"Regular hits", 950}}},
+    };
+    uint32_t now = 1000;
+    uint64_t key = 1;
+    for (const Sample& s : samples) {
+        for (const auto& [what, total] : s.hits)
+            for (int i = 0; i < 10; ++i)
+                d.Add(dm::Hit{key, s.who, what, total / 10, wcscmp(what, L"Regular hits") == 0 && i % 3 == 0}, now += 700,
+                      [&] { return std::wstring(s.name); });
+        ++key;
+    }
+    struct Shot {
+        dm::Data data;
+        dp::View view;
+        int w, rows, hover;
+    };
+    dp::View scrolled;
+    scrolled.first = 2;
+    scrolled.post = true;
+    scrolled.channels = 7;
+    const Shot shots[5] = {{d, {}, dp::kMinW, dp::kMinRows, 1},
+                           {d, {true}, 420, 9, dp::kReset},
+                           {d, {false, true, 2, 0, true, 5}, dp::kMinW, 6, dp::kPostIn},
+                           {d, scrolled, dp::kMinW, dp::kMinRows, dp::kPostIn + 1},
+                           {{}, {}, dp::kMinW, dp::kMinRows, dp::kNone}};
+    const int pad = 16;
+    Canvas c;
+    c.Reset(pad * 4 + dp::kMinW * 2 + 420, pad * 3 + dp::Height(6) + dp::Height(9));
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x2A3A30, 1.0f);
+    const POINT at[5] = {{pad, pad}, {pad * 3 + dp::kMinW * 2, pad}, {pad * 2 + dp::kMinW, pad}, {pad, pad * 2 + dp::Height(6)}, {pad * 2 + dp::kMinW, pad * 2 + dp::Height(6)}};
+    for (int i = 0; i < 5; ++i) {
+        Canvas m;
+        m.Reset(shots[i].w, dp::Height(shots[i].rows));
+        dp::Paint(m, shots[i].data, shots[i].view, shots[i].hover);
+        c.Paste(m, at[i].x, at[i].y);
+    }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
 void MenuScene(const std::wstring& path)
 {
     namespace mp = prk::menu::paint;
@@ -688,6 +756,7 @@ void MenuScene(const std::wstring& path)
         {L"Buff Frame", L"Buffs and debuffs with the time left", false},
         {L"Missing Buff Alert", L"Icons for nano lines you're missing", true},
         {L"Team Loot Popup", L"Need, Greed or Pass with a timer, and the results", true},
+        {L"Team Window Loot Options", L"The team's loot rule and your automatic passes", true},
         {L"Advanced Mission Terminal", L"Map, mission list and chosen reward", true},
         {L"Hide Alien Smoke", L"The heavy smoke under the alien ships", true},
         {L"Alien Mission Map", L"Rooms in green on alien mission maps", false},
@@ -702,6 +771,53 @@ void MenuScene(const std::wstring& path)
     m.Reset(mp::kW, mp::Height(static_cast<int>(features.size())));
     mp::Paint(m, L"0.1.27", features, 4);
     c.Paste(m, pad, pad);
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
+// The team window's loot options: as wide as the roll-up column and wider; leading (nothing set yet, rolling for blue
+// with the pointer on a box, leader only: no roll rows), a member of a team that rolls, no team.
+void TeamLootScene(const std::wstring& path)
+{
+    namespace tp = prk::teamloot::paint;
+    tp::State s[5];
+    s[0].canSet = true;
+    s[0].rule = tp::kRuleRoll;
+    s[0].hover = s[0].open = tp::kPassField;
+    s[0].pass = 2;
+    s[1].canSet = true;
+    s[1].rule = tp::kRuleRoll;
+    s[1].level = 3;
+    s[1].pass = 5;
+    s[1].hover = s[1].open = tp::kLevelField;
+    s[2].canSet = true;
+    s[2].rule = tp::kRuleLeader;
+    s[2].hover = tp::kFirstRule;
+    s[3].note = L"leader sets it";
+    s[3].rule = tp::kRuleRoll;
+    s[3].level = 0;
+    s[4].note = L"no team";
+    const int widths[2] = {192, 300}, pad = 12;
+    Canvas c;
+    c.Reset(widths[0] + widths[1] + tp::kListW + 4 * pad, 5 * (tp::kFullH + pad) + pad);
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x2A3A30, 1.0f);
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 2; ++j) {
+            Canvas m;
+            m.Reset(widths[j], tp::Height(s[i].rule));
+            tp::Paint(m, s[i]);
+            c.Paste(m, pad + j * (widths[0] + pad), pad + i * (tp::kFullH + pad));
+        }
+    for (int i = 0; i < 2; ++i) { // the open lists
+        Canvas m;
+        m.Reset(tp::kListW, tp::ListH(s[i].open));
+        tp::PaintList(m, s[i], 3 - i);
+        c.Paste(m, widths[0] + widths[1] + 3 * pad, pad + i * (tp::ListH(tp::kPassField) + pad));
+    }
     if (!SavePng(c, path))
         fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
     else
@@ -728,6 +844,8 @@ int wmain(int argc, wchar_t** argv)
     AurasScene(dir + L"\\auras.png");
     LootScene(dir + L"\\lootroll.png");
     MenuScene(dir + L"\\clarity_menu.png");
+    MeterScene(dir + L"\\damage_meter.png");
+    TeamLootScene(dir + L"\\teamloot.png");
     Scene(dir + L"\\actionbars.png", 1.0f, false);
     Scene(dir + L"\\actionbars_hide_empty.png", 1.0f, true);
     Scene(dir + L"\\actionbars_large.png", 1.5f, false);

@@ -161,6 +161,10 @@ struct EffectsConfig {
     bool alienMapTest = false; // every dungeon map's rooms in that green (to try it outside alien zones)
     bool missionMap = true;    // a planet map in the mission terminal's window (src/features/missionmap)
     bool lootPopup = true;     // team loot rolls and NODROP choices in a popup with buttons (src/features/lootroll)
+    // Loot rolls passed by themselves (picked in the team window; only while teamLoot is on): 0 none, else items up to
+    // this rarity - 1 grey, then the levels of PRK's ".team loot roll": 2 white, 3 green, 4 blue, 5 purple.
+    int lootPassUpTo = 0;
+    bool teamLoot = true;      // the team's loot rule and the passes in the team window (src/features/teamloot)
     bool debug = false; // log each scenery effect id once, each map room-tile size, the mission map's missions
 };
 

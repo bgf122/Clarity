@@ -2,6 +2,24 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.34
+
+### Damage Meter (new)
+- **Type `/dd`** to see who deals how much: you and everyone in your team or raid, with their damage, damage per minute (DPM) and share. Type it again to close the window.
+  - **Fight** shows the current or last fight, **Session** everything since you logged in. **Reset**, or `/dd reset`, starts over.
+  - **Click a name** to see what they did it with: regular hits and how many were critical, special attacks, nanos and shields.
+  - **Post** sends what the window shows to Vicinity, Team or Raid chat as one line.
+  - **Pets count for their owner.** A teammate's pet is left out if the server doesn't say whose it is.
+- **Some hits are missing for other players.** The server sends some attacks without saying who dealt them, so a teammate's damage can show lower than it is. Your own is complete.
+
+### Loot options in the team window (new)
+- **The team's loot rule is in the team window**, under the members: FFA, Leader, Alpha or Roll, and which rarities to roll for. Only the leader can set them; everyone in the team sees the rule in use if one of their chat windows shows Team Loot Messages.
+- **Auto-pass**: pick a rarity, and Clarity passes for you on items of that rarity and every lower one. It's off until you pick one.
+- On by default: Options > Clarity > Misc, or `/clarity`.
+
+### Team Loot Popup
+- **Item names are in the game's own rarity colour**, in the popup and in Loot Rolls.
+
 ## 0.1.33
 
 ### Loot Rolls

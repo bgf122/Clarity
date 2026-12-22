@@ -368,6 +368,16 @@ RollKind KindOf(const std::string& label)
     return l == "need" ? kNeed : l == "greed" ? kGreed : l == "pass" ? kPass : kOther;
 }
 
+int AutoPassChoice(const Item& item, int rarity, int upTo)
+{
+    if (rarity < 1 || rarity > kRarities || rarity > upTo)
+        return -1;
+    for (size_t i = 0; i < item.choices.size(); ++i)
+        if (KindOf(item.choices[i].label) == kPass)
+            return static_cast<int>(i);
+    return -1;
+}
+
 bool ParseResult(const std::string& text, Result* out)
 {
     const std::string t = Trim(text);

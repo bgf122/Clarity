@@ -206,6 +206,7 @@ const Item kItems[] = {
     {"CLR_AlienMap", L"AlienMap", "Show Alien Mission Layout", EB(alienMap)},
     {"CLR_MissionMap", L"MissionMap", "Advanced Mission Terminal Layout", EB(missionMap)},
     {"CLR_LootPopup", L"LootPopup", "Team Loot Popup", EB(lootPopup)},
+    {"CLR_TeamLoot", L"TeamLoot", "Loot Options in Team Window", EB(teamLoot)},
 
     {"CLR_MmEnable", L"Enable", "Enabled", MB(enable)},
     {"CLR_MmLocked", L"Locked", "Locked", MB(locked)},

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Clarity VERSION 0.1.33 LANGUAGES C CXX)
+project(Clarity VERSION 0.1.34 LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Anarchy Online is 32-bit: configure with -A Win32")
@@ -67,8 +67,14 @@ add_library(clarity SHARED
     src/features/lootroll/lr_parse.cpp
     src/features/lootroll/lr_paint.cpp
     src/features/lootroll/lootroll.cpp
+    src/features/teamloot/tl_paint.cpp
+    src/features/teamloot/tl_parse.cpp
+    src/features/teamloot/teamloot.cpp
     src/features/menu/cm_paint.cpp
     src/features/menu/menu.cpp
+    src/features/meter/dm_data.cpp
+    src/features/meter/dm_paint.cpp
+    src/features/meter/meter.cpp
     ${CMAKE_BINARY_DIR}/generated/clarity.rc
 )
 set_target_properties(clarity PROPERTIES OUTPUT_NAME dinput)
@@ -97,6 +103,9 @@ add_executable(clarity_preview
     src/features/auras/au_paint.cpp
     src/features/lootroll/lr_paint.cpp
     src/features/menu/cm_paint.cpp
+    src/features/teamloot/tl_paint.cpp
+    src/features/meter/dm_data.cpp
+    src/features/meter/dm_paint.cpp
 )
 target_compile_definitions(clarity_preview PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 target_compile_options(clarity_preview PRIVATE /W4 /permissive- /utf-8)

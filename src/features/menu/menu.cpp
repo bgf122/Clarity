@@ -48,6 +48,7 @@ const Feature kFeatures[] = {
     {L"Buff Frame", L"Buffs and debuffs with the time left", "CLR_BfEnable", [](const Config& c) { return c.buffs.enable; }},
     {L"Missing Buff Alert", L"Icons for nano lines you're missing", "CLR_BfAlertEnable", [](const Config& c) { return c.buffs.alertEnable; }},
     {L"Team Loot Popup", L"Need, Greed or Pass with a timer, and the results", "CLR_LootPopup", [](const Config& c) { return c.effects.lootPopup; }},
+    {L"Team Window Loot Options", L"The team's loot rule and your automatic passes", "CLR_TeamLoot", [](const Config& c) { return c.effects.teamLoot; }},
     {L"Advanced Mission Terminal", L"Map, mission list and chosen reward", "CLR_MissionMap", [](const Config& c) { return c.effects.missionMap; }},
     {L"Hide Alien Smoke", L"The heavy smoke under the alien ships", "CLR_HideShipSmoke", [](const Config& c) { return c.effects.hideShipSmoke; }},
     {L"Alien Mission Map", L"Rooms in green on alien mission maps", "CLR_AlienMap", [](const Config& c) { return c.effects.alienMap; }},

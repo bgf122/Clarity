@@ -12,7 +12,9 @@
 #include "features/mishroll/mishroll.h"
 #include "features/auras/auras.h"
 #include "features/lootroll/lootroll.h"
+#include "features/teamloot/teamloot.h"
 #include "features/menu/menu.h"
+#include "features/meter/meter.h"
 #include "features/actionbars/actionbars.h"
 #include "features/buffs/buffs.h"
 #include "features/pfmap/pfmap.h"
@@ -77,6 +79,8 @@ DWORD WINAPI InitThread(void*)
         prk::mishroll::Install();   // (likewise)
         prk::auras::Install();      // (likewise: dragging the alert)
         prk::lootroll::Install();   // (likewise: the popup's buttons)
+        prk::teamloot::Install();   // (likewise: the team window's loot options)
+        prk::meter::Install();      // /dd (likewise)
         prk::menu::Install();       // /clarity
         prk::nameplates::Install();
         prk::hideui::Install();

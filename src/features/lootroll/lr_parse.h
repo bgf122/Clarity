@@ -69,6 +69,14 @@ bool ParseResult(const std::string& text, Result* out);
 // A choice's kind by its label ("Need" -> kNeed; "Take" -> kOther).
 RollKind KindOf(const std::string& label);
 
+// An item's rarity: its stat 688, 1-5 (grey, white, green, blue, purple as PRK's ".team loot roll blue" names them; the
+// client's N3Msg_GetRarityColor: CCItemTrash, Normal, Exotic, Quest, Social). Anything else - no such stat, or the
+// 0x80 flag quest and social items have - is no rarity to go by.
+constexpr int kRarities = 5;
+// The choice that passes on the item by itself: the index of its Pass choice, or -1 to leave it to the player (its
+// rarity is above `upTo` (0 = none pass) or isn't known, or it's no roll: a NODROP choice has no Pass).
+int AutoPassChoice(const Item& item, int rarity, int upTo);
+
 // HTML -> plain text: tags out (<br> and </p> -> new lines), entities back.
 std::string PlainText(const std::string& html);
 

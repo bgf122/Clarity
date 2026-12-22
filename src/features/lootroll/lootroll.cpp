@@ -9,6 +9,10 @@
 // the time bar repainted on a copy of the row (lr_paint PaintBar) and sent alone (TickRect) when what it shows
 // changes. Windows are kept and reused for later rows (slot i shows the i-th row).
 //
+// Passed by themselves ([Effects] LootPassUpTo, picked in the team window): a new row whose item's rarity (stat 688 of the id the page gives) is
+// that or below is taken out before it's shown and its own Pass command said, one at a time (g_passing). The page's colour
+// isn't the rarity (it's the title's yellow), so an item without an id or a rarity stays for the player.
+//
 // The results ("Loot Rolls", as WoW's): one more painted window, every result since the game started, newest first,
 // the items' icons on it. At most lp::kResMaxH high: what doesn't fit is hidden (painted cut at the body's edges, the
 // icons cut with their source frames) and the mouse wheel over it scrolls (g_listScroll, pixels). Only "/lootroll"
@@ -57,6 +61,8 @@ bool Enabled()
 
 constexpr uint32_t kRdbItem = 1000020; // an item's Identity type
 constexpr int kStatIcon = 79;
+constexpr int kStatRarity = 688;
+constexpr DWORD kPassEveryMs = 300;    // between passes said by themselves
 constexpr int kMaxRows = 8;            // shown at once (more wait their turn)
 constexpr int kGap = 4;                // pixels between rows
 constexpr int kScrollStep = 44;        // the results list's scroll a wheel step (two roll lines)
@@ -96,6 +102,24 @@ int IconOfIds(uint32_t low, uint32_t high)
     return icon != n3::kNoValue && icon > 0 ? icon : 0;
 }
 
+// The item's name colour: the game's for its rarity, else (no id) the page's; 0 = none.
+uint32_t NameColour(uint32_t low, uint32_t high, uint32_t pageRgb)
+{
+    const uint32_t id = low ? low : high;
+    const uint32_t rgb = id ? n3::RarityRgb(game::Identity{kRdbItem, id}) : 0;
+    return rgb ? rgb | 0xFF000000u : pageRgb;
+}
+
+// The item's rarity (1-5, see lr_parse); 0 if the game doesn't say.
+int RarityOf(const Item& item)
+{
+    const uint32_t id = item.lowId ? item.lowId : item.highId;
+    if (!id)
+        return 0;
+    const int v = n3::GetSkill(game::Identity{kRdbItem, id}, kStatRarity);
+    return v >= 1 && v <= kRarities ? v : 0;
+}
+
 // "QL 1 Nanobot Infusion Device" -> 1, "Nanobot Infusion Device".
 void SplitQl(const std::string& text, int* ql, std::string* name)
 {
@@ -121,8 +145,12 @@ struct Row {
     bool nodrop = false, test = false;
     DWORD start = 0, totalMs = 0;
     bool done = false;
+    bool sorted = false; // looked at for passing by itself (SortNew)
+    int passChoice = -1; // in g_passing: its Pass choice
 };
 std::vector<Row> g_rows; // oldest first
+std::deque<Row> g_passing; // to be passed by themselves, never shown
+DWORD g_passedAt = 0;
 uint32_t g_serial = 0;
 
 // What an offer said about an item (its ids and colour), for its result (which names it only).
@@ -406,13 +434,13 @@ void UpdateRows(const gui::Point& screen, float k, DWORD now)
         lp::RowView v;
         v.name = Widen(r.item.name.empty() ? r.item.text : r.item.name);
         v.ql = r.item.ql;
-        v.nameRgb = r.item.rgb;
+        v.nameRgb = NameColour(r.item.lowId, r.item.highId, r.item.rgb);
         v.tag = r.nodrop ? L"NODROP" : r.test ? L"TEST" : L"";
         v.buttons = labels;
         v.hover = hover;
         v.pressed = pressed;
         v.hasIcon = icon > 0;
-        const std::string baseState = std::to_string(r.serial) + "|" + std::to_string(icon > 0);
+        const std::string baseState = std::to_string(r.serial) + "|" + std::to_string(icon > 0) + "|" + std::to_string(v.nameRgb);
         const std::string choiceState = std::to_string(hover) + "|" + std::to_string(pressed);
         bool whole = false;
         RECT part{0, 0, 0, 0};
@@ -493,7 +521,7 @@ const AllResults& AllViews()
         lp::ResultView v;
         v.name = Widen(e.name);
         v.ql = e.ql;
-        v.nameRgb = e.item.rgb;
+        v.nameRgb = NameColour(e.item.lowId, e.item.highId, e.item.rgb);
         v.hasIcon = IconOfIds(e.item.lowId, e.item.highId) > 0;
         bool winnerMarked = false;
         for (const RollEntry& r : e.result.rolls) {
@@ -590,6 +618,53 @@ void UpdateList(const gui::Point& screen, float k)
     }
 }
 
+void Choose(Row& r, int button);
+
+// The new rows: those to pass by themselves go to g_passing before they're ever shown.
+void SortNew()
+{
+    const EffectsConfig& e = Cfg().effects;
+    const int upTo = e.teamLoot ? e.lootPassUpTo : 0; // (without the team window's options there'd be nowhere to see it)
+    if (upTo <= 0) {
+        for (Row& r : g_rows)
+            r.sorted = true;
+        return;
+    }
+    for (size_t i = 0; i < g_rows.size();) {
+        Row& r = g_rows[i];
+        if (r.sorted) {
+            ++i;
+            continue;
+        }
+        r.sorted = true;
+        const int rarity = RarityOf(r.item);
+        r.passChoice = AutoPassChoice(r.item, rarity, upTo);
+        Log("[lootroll] %s (id %u): rarity %d, %s", r.item.text.c_str(), r.item.lowId ? r.item.lowId : r.item.highId, rarity,
+            r.passChoice >= 0 ? "passed by itself" : "left to you");
+        if (r.passChoice < 0) {
+            ++i;
+            continue;
+        }
+        g_passing.push_back(std::move(r));
+        g_rows.erase(g_rows.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
+// Says the next pass; one that can't be said is shown for the player instead.
+void SayPasses(DWORD now)
+{
+    if (g_passing.empty() || now - g_passedAt < kPassEveryMs)
+        return;
+    Row r = std::move(g_passing.front());
+    g_passing.pop_front();
+    g_passedAt = now;
+    if (now - r.start >= r.totalMs)
+        return;
+    Choose(r, r.passChoice);
+    if (!r.done)
+        g_rows.push_back(std::move(r));
+}
+
 void Update(HWND hwnd)
 {
     void* wc = gui::WindowController();
@@ -603,6 +678,7 @@ void Update(HWND hwnd)
                  g_rows.end());
     if (!Enabled() || !gui::InGame()) {
         g_rows.clear();
+        g_passing.clear();
         g_listOpen = false;
         HideFrom(0);
         gui::Show(g_list.surf, false);
@@ -610,6 +686,8 @@ void Update(HWND hwnd)
     }
     if (!g_placeRead || (g_placeEpoch != CharacterEpoch() && g_drag == kNoDrag))
         ReadPlace();
+    SortNew();
+    SayPasses(now);
     gui::Point screen{};
     const float k = gui::GuiPerPx(hwnd, &screen);
     UpdateRows(screen, k, now);
@@ -676,11 +754,12 @@ void SetHover(uint32_t serial, int button)
 
 void ShowTest()
 {
+    // (Their items' rarities: white and blue, so ticking those to pass by themselves shows here too.)
     // As the server's pages look (the links' commands for a slot that isn't there: test rows say nothing anyway).
     const char* roll =
         "Testbot opened Remains of a Test Dummy. Rolling 2 items for the team (180s). <a href=\"text://Team loot: Remains of a Test "
         "Dummy<br><br><a href='itemref://209284/209284/1'>QL 1 Nanobot Infusion Device</a><br><a href='chatcmd:///say .need 901'>[Need]</a>   <a href='chatcmd:///say .greed "
-        "901'>[Greed]</a>   <a href='chatcmd:///say .pass 901'>[Pass]</a><br><br>QL 200 Kyr'Ozch Data Core<br><a href='chatcmd:///say "
+        "901'>[Greed]</a>   <a href='chatcmd:///say .pass 901'>[Pass]</a><br><br><a href='itemref://227643/227643/220'>QL 220 Finely Refined Notum</a><br><a href='chatcmd:///say "
         ".need 902'>[Need]</a>   <a href='chatcmd:///say .greed 902'>[Greed]</a>   <a href='chatcmd:///say .pass 902'>[Pass]</a><br><br>"
         "Choose within 180 seconds. No choice counts as Pass.\">[Choose]</a>";
     const char* nodrop =
@@ -747,7 +826,7 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
     case WM_TIMER:
         if (wp != kTimerId)
             return false;
-        if (!g_rows.empty() || !g_slots.empty() || g_listOpen || g_list.surf.window)
+        if (!g_rows.empty() || !g_passing.empty() || !g_slots.empty() || g_listOpen || g_list.surf.window)
             Update(hwnd);
         else if (static bool warmed = false; !warmed && gui::InGame()) { // (once, before any roll: see lp::WarmUp)
             warmed = true;

@@ -38,6 +38,9 @@ bool Init();
 
 int GetSkill(const game::Identity& id, int stat);
 std::string Name(const game::Identity& id);
+// An item's name colour (0xRRGGBB) by its rarity, as the game's windows show it: N3Msg_GetRarityColor's name ("CCItemNormal")
+// looked up in the active GUI's TextColors.xml. An item without a rarity has a colour too (CCItemUnknown). 0 if it can't be read.
+uint32_t RarityRgb(const game::Identity& item);
 std::string Title(const game::Identity& id); // e.g. "Supreme Commander", may be empty
 std::string Org(const game::Identity& id);   // N3Msg_GetClanString, may be empty
 bool IsNpc(const game::Identity& id);
@@ -65,6 +68,17 @@ bool SelectedTarget(game::Identity* out);
 // Whom `target` is targeting: N3Msg_GetTargetTarget, as the game's target control shows it
 // (CCTargetControl_c, GUI 0x10073B9E). False if none.
 bool TargetOf(const game::Identity& target, game::Identity* out);
+
+// Your pets, one at a time (N3Msg_GetClientPetID: the client character's own pet list): false past the last.
+bool ClientPet(int index, game::Identity* out);
+
+// Whose pet a character is: stat PetMaster, the owner's instance (its type is always a character's), as the game reads it
+// for its nearest-target key (N3Msg_GetCloseTarget, Gamecode 0x1001C5D8). It can come with the character (its full
+// update), for anyone's pets; the server may leave it out (nameplates' Classify). 0: nobody's, or not given.
+uint32_t PetOwner(const game::Identity& id);
+
+// Whether a character (its instance) is in your team, or anywhere in your raid (N3Msg_GetTeamMemberList); its name, too.
+bool InMyTeam(uint32_t instance, std::string* name);
 
 // GUI FontSystem_t::GetColor(ColorCode_e): the RGB the text renderer uses for a colour code.
 uint32_t ColorOf(int colorCode);

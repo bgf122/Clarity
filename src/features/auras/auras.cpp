@@ -604,32 +604,7 @@ void PaintPicker()
         gfx::Canvas c;
         c.Reset(p.surf.w, p.surf.h);
         ap::PaintPicker(c, g_schoolNames, p.school, rows, p.first, L"No nanos of this school learned");
-        // The same size as what's there: only the rows and columns that changed (a tick: one small box).
-        RECT part{c.w, c.h, 0, 0};
-        const bool same = !p.surf.drawn.empty() && p.last.w == c.w && p.last.h == c.h;
-        if (same) {
-            const size_t rowFloats = static_cast<size_t>(c.w) * 4;
-            for (int y = 0; y < c.h; ++y) {
-                const float* a = &c.px[y * rowFloats];
-                const float* b = &p.last.px[y * rowFloats];
-                if (std::memcmp(a, b, rowFloats * sizeof(float)) == 0)
-                    continue;
-                int x0 = 0, x1 = c.w;
-                while (x0 < x1 && std::memcmp(a + x0 * 4, b + x0 * 4, 4 * sizeof(float)) == 0)
-                    ++x0;
-                while (x1 > x0 && std::memcmp(a + (x1 - 1) * 4, b + (x1 - 1) * 4, 4 * sizeof(float)) == 0)
-                    --x1;
-                part.left = std::min<LONG>(part.left, x0);
-                part.right = std::max<LONG>(part.right, x1);
-                part.top = std::min<LONG>(part.top, y);
-                part.bottom = y + 1;
-            }
-        }
-        if (!same)
-            gui::Upload(p.surf, c);
-        else if (part.right > part.left)
-            gui::Upload(p.surf, c, &part);
-        p.last = std::move(c);
+        gui::UploadChanged(p.surf, std::move(c), p.last); // (a tick: one small box)
         p.surf.drawn = state;
     }
     std::string icons; // (by row: the icons sit at the left, whatever the width)

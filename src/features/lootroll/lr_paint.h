@@ -24,7 +24,7 @@ constexpr int kW = 420, kH = 78, kIcon = 48, kMaxButtons = 4;
 struct RowView {
     std::wstring name;   // "Nanobot Infusion Device"
     int ql = 0;
-    uint32_t nameRgb = 0; // the item's colour from the server's page (0: none)
+    uint32_t nameRgb = 0; // the item's rarity colour, as the game's windows show it (0: none)
     std::wstring tag;    // a word on the right of the name line ("NODROP"), may be empty
     std::vector<std::wstring> buttons;
     int hover = -1, pressed = -1;

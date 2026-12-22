@@ -153,6 +153,9 @@ void MoveTo(Surface& s, float x, float y);
 void Show(Surface& s, bool show);
 // The canvas (the content's size) into the texture; with `part` (pixels), only that part.
 void Upload(Surface& s, const gfx::Canvas& c, const RECT* part = nullptr);
+// Sends only the rows and columns of `c` that differ from `last` (what was last sent: all of it if there's nothing
+// yet or the size is another), and keeps `c` in it. s.drawn must still say what was sent before.
+void UploadChanged(Surface& s, gfx::Canvas&& c, gfx::Canvas& last);
 
 // A painted texture on a view of someone else's window (no window of its own; Surface's window stays null,
 // its view is `view`): w x h pixels shown 1:1 at the view's top-left, k GUI units a pixel. The view owns it

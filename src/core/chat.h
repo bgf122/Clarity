@@ -11,6 +11,11 @@ bool Init();
 // Says `text` in vicinity. Game thread only (a window-procedure handler). False if vicinity isn't there yet.
 bool Say(const char* text);
 
+// Says `text` in a channel. Game thread only. False if the channel isn't there (no team, no raid).
+enum class Channel { Vicinity, Team, Raid };
+bool CanSay(Channel channel);
+bool SayIn(Channel channel, const char* text);
+
 // A line a chat window is about to print: `text` is its HTML with the tags taken out; `group` is the chat
 // group's name for a group message ("Vicinity", "System", an org...), empty for an info line; `sender` likewise.
 // Return true to keep it out of that window. (A line goes to each window that shows its group: once per window.)

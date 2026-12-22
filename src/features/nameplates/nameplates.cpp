@@ -1248,8 +1248,8 @@ bool HasValue(int v)
     return v != 0 && v != n3::kNoValue;
 }
 
-// Pets: the client doesn't get PetMaster/OwnerInstance/PetType for pets (all "no value"/0 in a
-// Debug=1 capture, 2026-10-21); NPCFamily separates them - players' pets were 95/96/97/98, other
+// Pets: PetMaster wasn't there in a Debug=1 capture of 2026-10-21 (nor OwnerInstance / PetType), but was for other
+// players' pets on 2026-12-22 (see the damage meter); NPCFamily separates them - players' pets were 95/96/97/98, other
 // NPCs 0/36; the Devileet vanity pet is 221. The list is built in (config.h) plus PetFamilies in Clarity.ini.
 bool IsSelf(const game::Identity& id)
 {

@@ -77,7 +77,7 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
 - **Damage meter**: type `/dd` to open it, and again to close it.
   - You and your team or raid, most damage first: each one's damage, DPM (damage per minute) and share. **Fight** shows the current or last fight (a fight ends after 8 seconds without damage), **Session** everything since you logged in.
   - Click a name to see what they did it with: regular hits (and how many were critical), each special attack, nanos, damage and reflect shields. **Reset**, or `/dd reset`, empties it.
-  - **Post** sends what the window shows to **Vicinity**, **Team** or **Raid** chat as one line: the top six with their damage, DPM and share, or what one player did it with. A channel you're not in is greyed out.
+  - **Post** sends what the window shows to **Vicinity**, **Team** or **Raid** chat as one short line: the total damage, the total DPM, the time and a random word from a Rubi-Ka weapon maker. Its first words are a link anyone can click for the whole table with everyone's damage and share, or what one player did it with. A channel you're not in is greyed out.
   - Pets' damage is their owner's. A teammate's pet is left out if the server doesn't say whose it is.
   - Hits the server sends without saying who dealt them are left out, so another player's damage can show lower than it is. Your own is always complete.
   - It counts while the window is closed too, and doesn't depend on what your chat windows show. The window remembers its size and place per character.

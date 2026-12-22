@@ -2,6 +2,13 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.35
+
+### Damage Meter
+- **Post is now one short line** instead of a wall of numbers: the total damage, the total DPM and the time spent fighting.
+- **Click the start of the line for the whole table**: everyone's share and damage, or what one player did it with. It opens in the game's own info window, so your team doesn't need Clarity to read it.
+- **Every post ends with a word from a random Rubi-Ka weapon maker.** BigBurger Inc. accepts no liability for the above.
+
 ## 0.1.34
 
 ### Damage Meter (new)

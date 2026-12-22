@@ -73,11 +73,17 @@ private:
 std::wstring SourceOf(int event, const wchar_t* special);
 bool IsRegularHit(int event); // (only these say whether they were critical)
 
-// The numbers as one chat line: everyone's (the most damage first), or with `who` what that one did it with. As many
-// as fit in a line, at most kPostRows; the rest are counted ("+2 more"). Empty if there's nothing to say.
-constexpr int kPostRows = 6;
-constexpr size_t kPostMax = 320; // characters
-std::wstring PostLine(const Segment& seg, bool session, const Dealer* who);
+// The numbers for the chat: a short line with the total, its DPM and the time, no names in it, its start a text:// link to the
+// whole table - everyone, or with `who` what that one did it with -, a row each, which the game opens in its info
+// window. As many rows as fit in kPostMax; the rest are counted ("+2 more"). Empty if there's nothing to say.
+constexpr size_t kPostMax = 1000; // characters, markup too (the game sends no vicinity line over 1,024)
+// It ends with a joke about a weapon maker ("Brought to you by MTI"): kLiners[liner] with kSponsors[sponsor] for its
+// '@', the caller's picks.
+constexpr int kLinerCount = 10;
+extern const wchar_t* const kLiners[kLinerCount];
+constexpr int kSponsorCount = 18;
+extern const wchar_t* const kSponsors[kSponsorCount];
+std::wstring PostLine(const Segment& seg, bool session, const Dealer* who, int liner, int sponsor);
 
 std::wstring Short(double n);          // 9,350 / 12.3k / 1.24M
 std::wstring Duration(uint32_t ms);    // 1:23 / 1:02:03

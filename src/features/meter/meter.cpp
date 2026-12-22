@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <random>
 #include <set>
 #include <string>
 #include <utility>
@@ -202,7 +203,13 @@ void Post(chat::Channel channel)
             return;
         who = &it->second;
     }
-    chat::SayIn(channel, Narrow(PostLine(seg, g_view.session, who)).c_str());
+    // A joke and a maker at random, never the last ones again.
+    static std::mt19937 random{std::random_device{}()};
+    static int liner = static_cast<int>(random() % kLinerCount), sponsor = static_cast<int>(random() % kSponsorCount);
+    auto next = [](int last, int count) { return (last + 1 + static_cast<int>(random() % (count - 1))) % count; };
+    liner = next(liner, kLinerCount);
+    sponsor = next(sponsor, kSponsorCount);
+    chat::SayIn(channel, Narrow(PostLine(seg, g_view.session, who, liner, sponsor)).c_str());
 }
 
 void Click(int hit)

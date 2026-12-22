@@ -83,31 +83,84 @@ std::wstring SourceOf(int event, const wchar_t* special)
     }
 }
 
-std::wstring PostLine(const Segment& seg, bool session, const Dealer* who)
+namespace {
+// A name inside the markup: without the characters that would end the link or start a tag.
+std::wstring Plain(std::wstring s)
+{
+    s.erase(std::remove_if(s.begin(), s.end(), [](wchar_t c) { return c == L'"' || c == L'<' || c == L'>' || c == L'&' || c < 32; }), s.end());
+    return s;
+}
+
+// The time in words ("17m 11s"): in a chat line 17:11 reads as a time of day.
+std::wstring Spell(uint32_t ms)
+{
+    const unsigned s = std::max(ms / 1000, 1u);
+    std::wstring t = s >= 3600 ? std::to_wstring(s / 3600) + L"h " : L"";
+    if (s >= 60)
+        t += std::to_wstring(s / 60 % 60) + L"m ";
+    return t + std::to_wstring(s % 60) + L"s";
+}
+} // namespace
+
+// The game's own weapon makers (from its items' names and descriptions).
+const wchar_t* const kSponsors[kSponsorCount] = {
+    L"BigBurger Inc.", L"Galahad Inc.",       L"Freedom Arms",          L"ICC Arms",            L"Knights Inc.",
+    L"MTI",            L"Spring Inc.",        L"Kinetic Industries",    L"Sol Chironis Systems", L"Fabrique Des Arms",
+    L"Kaen-Archibald", L"HSR Arms",           L"Yatamutchy Corporation", L"Ares Arms",           L"Krutt",
+    L"BBI",            L"Manex",              L"The Star Steel Corporation",
+};
+
+const wchar_t* const kLiners[kLinerCount] = {
+    L"Brought to you by @",
+    L"Sponsored by @",
+    L"@: tested on leets, approved by engineers",
+    L"Another satisfied customer of @",
+    L"@ accepts no liability for the above",
+    L"No leets were harmed. @ apologizes for the rest",
+    L"@ reminds you: reclaim is not a retirement plan",
+    L"Approved by Omni-Tek, denied by the Clans, sold by @",
+    L"Low on the list? Upgrade at @ today",
+    L"@ thanks the tank for standing there",
+};
+
+std::wstring PostLine(const Segment& seg, bool session, const Dealer* who, int liner, int sponsor)
 {
     const long long all = who ? who->total : seg.total;
     if (all <= 0)
         return {};
-    std::vector<std::wstring> rows;
-    auto percent = [](long long part, long long of) { return std::to_wstring(std::llround(part * 100.0 / of)) + L"%"; };
+    auto percent = [all](long long part) { return std::to_wstring(std::llround(part * 100.0 / all)) + L"%"; };
+    auto colour = [](const wchar_t* rgb, const std::wstring& t) { return std::wstring(L"<font color=") + rgb + L">" + t + L"</font>"; };
+    const std::wstring sum = Short(static_cast<double>(all)) + L", " + Short(seg.Dpm(all)) + L" DPM in " + Spell(seg.ms);
+    const std::wstring title = who ? Plain(who->name) + (session ? L", session damage" : L", fight damage") : session ? L"Session damage" : L"Fight damage";
+
+    // The table's rows.
+    std::vector<std::pair<std::wstring, std::wstring>> rows; // name, numbers
     if (who) {
         std::vector<std::pair<std::wstring, Source>> sources(who->sources.begin(), who->sources.end());
         std::stable_sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) { return a.second.total > b.second.total; });
         for (const auto& [name, s] : sources)
-            rows.push_back(name + L" " + Short(static_cast<double>(s.total)) + L" (" + percent(s.total, all) + L")");
+            rows.emplace_back(Plain(name), percent(s.total) + L"  " + Short(static_cast<double>(s.total)) + L"  (" + std::to_wstring(s.hits) +
+                                               (s.hits == 1 ? L" hit" : L" hits") + (s.crits ? L", " + std::to_wstring(s.crits) + L" critical" : L"") + L")");
     } else {
         for (const Dealer* d : seg.Ranked())
-            rows.push_back(std::to_wstring(rows.size() + 1) + L". " + d->name + L" " + Short(static_cast<double>(d->total)) + L" (" +
-                           Short(seg.Dpm(d->total)) + L" DPM, " + percent(d->total, all) + L")");
+            rows.emplace_back(Plain(d->name), percent(d->total) + L"  " + Short(static_cast<double>(d->total)));
     }
-    std::wstring line = (who ? who->name + L", " : std::wstring()) + (session ? L"Session " : L"Fight ") + Duration(seg.ms) + L", " +
-                        Short(static_cast<double>(all)) + L" damage, " + Short(seg.Dpm(all)) + L" DPM: ";
+    const std::wstring head = L"<a href=\"text://" + colour(L"#40E0D0", title) + L"<br>" + sum + L"<br>";
+    std::wstring joke = kLiners[std::clamp(liner, 0, kLinerCount - 1)];
+    joke.replace(joke.find(L'@'), 1, kSponsors[std::clamp(sponsor, 0, kSponsorCount - 1)]);
+    const std::wstring tail = L"\">" + (who ? std::wstring(session ? L"One player's session damage" : L"One player's fight damage") : title) + L"</a> " + sum + L". " + joke;
+    auto fits = [&](const std::wstring& page) { return head.size() + page.size() + tail.size() + 20 <= kPostMax; }; // (20: "+n more")
+    std::wstring page;
     size_t n = 0;
-    for (; n < rows.size() && n < kPostRows && (n == 0 || line.size() + rows[n].size() + 14 <= kPostMax); ++n)
-        line += (n ? L", " : L"") + rows[n];
+    for (; n < rows.size(); ++n) {
+        std::wstring row = L"<br>" + (who ? std::wstring() : std::to_wstring(n + 1) + L". ") + colour(L"#FFFFFF", rows[n].first) + L"  " + rows[n].second;
+        if (!fits(page + row))
+            break;
+        page += row;
+    }
     if (n < rows.size())
-        line += L", +" + std::to_wstring(rows.size() - n) + L" more";
-    return line;
+        page += L"<br>+" + std::to_wstring(rows.size() - n) + L" more";
+    return head + page + tail;
 }
 
 std::wstring Short(double n)

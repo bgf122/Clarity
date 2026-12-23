@@ -21,6 +21,7 @@
 #include "minimap.h"
 
 #include "mm_rooms.h"
+#include "mm_solid.h"
 
 #include "../../core/gui.h"
 #include "../../core/config.h"
@@ -29,6 +30,7 @@
 #include "../../core/hooks.h"
 #include "../../core/log.h"
 #include "../../core/n3.h"
+#include "../../core/perf.h"
 #include "../../core/planet.h"
 #include "../../core/signatures.h"
 #include "../../core/text_raster.h"
@@ -38,6 +40,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -45,9 +48,11 @@
 #include <ctime>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace prk::minimap {
@@ -758,7 +763,11 @@ void WorldQuad(void* viewport, void* blob, void* texture, uint32_t argb, float x
                cy - (z0 - me.z) * ppm, 1.0f, 0.0f, cx, cy, r);
 }
 
-// The dungeon's rooms on the current floor, as the game's local map draws them.
+// Which of a room's tiles count as room (rooms::Room::tiles, as its outline has it); null: not known, all of them.
+const uint8_t* RoomFloor(size_t room, size_t tiles);
+
+// The dungeon's rooms on the current floor, as the game's local map draws them, but without the floor it has where one
+// can't walk.
 void Rooms(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
 {
     const uint8_t* begin = At<const uint8_t*>(md, kMdRoomsBegin);
@@ -792,10 +801,11 @@ void Rooms(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, fl
         const float reach = r / ppm * 1.5f + extent;
         if (std::fabs(pos.x + off.x - me.x) > reach || std::fabs(pos.z + off.z - me.z) > reach)
             continue;
+        const uint8_t* walk = RoomFloor(static_cast<size_t>(room - begin) / kRoomSize, static_cast<size_t>(w) * h);
         for (int j = 0; j < h; ++j)
             for (int i = 0; i < w; ++i) {
                 void* obj = tiles[j * w + i];
-                if (!obj)
+                if (!obj || (walk && !walk[j * w + i]))
                     continue;
                 using TextureFn = void*(__thiscall*)(void* self);
                 void* tex = reinterpret_cast<TextureFn>((*static_cast<void***>(obj))[kDbObjectTexture / 4])(obj);
@@ -834,12 +844,37 @@ constexpr int kRoutes = 2;    // onward, back
 rooms::Ways g_ways[kRoutes];
 std::vector<rooms::Pos> g_routes[kRoutes];
 rooms::Pos g_routeFrom;
+
+// Which tiles can be walked on (mm_solid), a room at a time: its collision mesh is read on the tick, the rest is done on
+// a thread. Until a room's is there, all its floor counts.
+struct Solid {
+    size_t room = 0;
+    solid::Shape shape;
+    std::vector<uint8_t> walk;
+    std::atomic<bool> done{false};
+};
+std::map<size_t, std::vector<uint8_t>> g_walks; // by room, solid::Walk's flags (empty: couldn't be worked out)
+std::shared_ptr<Solid> g_solid;                 // being worked out
+std::vector<rooms::Room> g_floorRooms;          // the rooms as the game has them
+std::vector<rooms::Door> g_doors;
+size_t g_walksUsed = 0;                         // how many the plan has
+DWORD g_walksAt = 0;
+bool g_floorDone = false;                       // your floor's rooms are all worked out
+constexpr DWORD kWalksEveryMs = 1000;           // the plan is made again this often while they come in
 int g_goalFloor = INT32_MIN;  // the floor the way is worked out for
 bool g_goalsStale = true;
 DWORD g_thingsAt = 0;
 const void* g_dungeonPlayfield = nullptr;
-std::set<uint64_t> g_thingsLogged;
+std::set<uint64_t> g_thingsSeen;                   // objects already looked at in this dungeon
+std::set<std::pair<int, std::string>> g_kindsLogged; // what they are, once each
+int g_floors = 0;
 void* g_liftArt[5][2] = {}; // by LiftKind, onward / back
+
+const uint8_t* RoomFloor(size_t room, size_t tiles)
+{
+    const std::vector<rooms::Room>& list = g_plan.Rooms();
+    return room < list.size() && list[room].tiles.size() == tiles ? list[room].tiles.data() : nullptr;
+}
 
 // Your way through the dungeon (rooms::Trip), told by its layout, so that it's still known after a teleport or a relog
 // inside: [Minimap] Trip, per character, "layout floor x z onward".
@@ -961,6 +996,11 @@ void DropPlan()
         return;
     g_plan = rooms::Plan{};
     g_planKey = 0;
+    g_floorRooms.clear();
+    g_doors.clear();
+    g_walks.clear();
+    g_walksUsed = 0;
+    g_solid.reset(); // (its thread keeps its own)
     g_lifts.clear();
     for (int k = 0; k < kRoutes; ++k) {
         g_ways[k] = rooms::Ways{};
@@ -970,12 +1010,164 @@ void DropPlan()
     g_goalsStale = true;
 }
 
+// The plan from the rooms, less what can't be walked on as far as that's known.
+void MakePlan()
+{
+    std::vector<rooms::Room> list = g_floorRooms;
+    for (const auto& [n, walk] : g_walks) {
+        if (n >= list.size() || walk.size() != list[n].tiles.size())
+            continue;
+        rooms::Room& r = list[n];
+        r.shut.assign(walk.size(), 0);
+        for (size_t t = 0; t < walk.size(); ++t) {
+            r.tiles[t] = (walk[t] & solid::kWalk) != 0;
+            r.shut[t] = static_cast<uint8_t>((walk[t] & solid::kShutI ? 1 : 0) | (walk[t] & solid::kShutJ ? 2 : 0));
+        }
+    }
+    g_plan.Build(std::move(list), g_doors);
+    g_walksUsed = g_walks.size();
+    g_walksAt = GetTickCount();
+    g_goalsStale = true;
+}
+
+// What solid::Walk needs of a room. False: the game's room isn't the map's, or it has no mesh.
+bool ShapeOf(size_t n, solid::Shape* s)
+{
+    const rooms::Room& r = g_floorRooms[n];
+    const int room = static_cast<int>(r.id); // (the map has them in its own order, by height)
+    if (!r.w || !r.h)
+        return false;
+    s->w = r.w;
+    s->h = r.h;
+    s->floor = r.tiles;
+    s->height.assign((static_cast<size_t>(r.w) + 1) * (r.h + 1), -1e9f);
+    const float s2 = r.size * r.size;
+    auto local = [&](float x, float z, float* i, float* j) {
+        const float dx = x - r.origin.x, dz = z - r.origin.z;
+        *i = (dx * r.stepI.x + dz * r.stepI.z) / s2;
+        *j = (dx * r.stepJ.x + dz * r.stepJ.z) / s2;
+    };
+    size_t on = 0, all = 0;
+    for (const game::Vec3& at : dungeon::FloorCorners(room)) {
+        float i, j;
+        local(at.x, at.z, &i, &j);
+        const int ci = static_cast<int>(std::lround(i + 0.5f)), cj = static_cast<int>(std::lround(j + 0.5f));
+        game::Vec3 m{};
+        ++all;
+        if (ci < 0 || cj < 0 || ci > r.w || cj > r.h || std::fabs(i + 0.5f - ci) + std::fabs(j + 0.5f - cj) > 0.2f ||
+            !dungeon::ToMesh(room, at, &m))
+            continue;
+        s->height[static_cast<size_t>(cj) * (r.w + 1) + ci] = m.y;
+        ++on;
+    }
+    if (on < static_cast<size_t>(r.w) * r.h || on < all) {
+        Log("[minimap] room %d: %d of its %d floor corners are on the map's (%d x %d)", room, static_cast<int>(on), static_cast<int>(all), r.w,
+            r.h);
+        return false;
+    }
+    for (int j = 0; j <= r.h; ++j) // (the tilemap's first row or column has none before it)
+        for (int i = 0; i <= r.w; ++i) {
+            float& y = s->height[static_cast<size_t>(j) * (r.w + 1) + i];
+            for (int k = 1; k < 4 && y < -1e8f; ++k)
+                y = s->height[static_cast<size_t>(std::min(r.h, j + k / 2)) * (r.w + 1) + std::min(r.w, i + k % 2)];
+        }
+    game::Vec3 o{}, i{}, j{};
+    if (!dungeon::ToMesh(room, {r.origin.x, r.y, r.origin.z}, &o) ||
+        !dungeon::ToMesh(room, {r.origin.x + r.stepI.x, r.y, r.origin.z + r.stepI.z}, &i) ||
+        !dungeon::ToMesh(room, {r.origin.x + r.stepJ.x, r.y, r.origin.z + r.stepJ.z}, &j))
+        return false;
+    s->origin = {o.x, o.y, o.z};
+    s->stepI = {i.x - o.x, 0.0f, i.z - o.z};
+    s->stepJ = {j.x - o.x, 0.0f, j.z - o.z};
+    for (const rooms::Door& d : g_doors) {
+        float fi, fj, best = 1.6f;
+        local(d.at.x, d.at.z, &fi, &fj);
+        int tile = -1;
+        for (int y = std::max(0, static_cast<int>(fj) - 2); d.floor == r.floor && y < std::min(r.h, static_cast<int>(fj) + 4); ++y)
+            for (int x = std::max(0, static_cast<int>(fi) - 2); x < std::min(r.w, static_cast<int>(fi) + 4); ++x)
+                if (const float t = std::hypot(x - fi, y - fj); r.tiles[static_cast<size_t>(y) * r.w + x] && t < best) {
+                    best = t;
+                    tile = y * r.w + x;
+                }
+        if (tile >= 0)
+            s->doors.push_back(tile);
+    }
+    const std::vector<game::Vec3> mesh = dungeon::Mesh(room);
+    s->mesh.reserve(mesh.size());
+    for (const game::Vec3& p : mesh)
+        s->mesh.push_back({p.x, p.y, p.z});
+    return !mesh.empty();
+}
+
+DWORD WINAPI SolidThread(void* arg)
+{
+    const std::unique_ptr<std::shared_ptr<Solid>> job(static_cast<std::shared_ptr<Solid>*>(arg));
+    (*job)->walk = solid::Walk((*job)->shape);
+    (*job)->done.store(true, std::memory_order_release);
+    return 0;
+}
+
+// On the tick: takes a finished room, starts the next (your floor's first, the nearest first).
+void UpdateSolid(int floor, const game::Vec3& me)
+{
+    if ((g_solid && !g_solid->done.load(std::memory_order_acquire)) || dungeon::RoomCount() != static_cast<int>(g_floorRooms.size()))
+        return;
+    if (g_solid) {
+        if (Cfg().minimap.debug) {
+            const solid::Shape& s = g_solid->shape;
+            Log("[minimap] room %d \"%s\": %d of %d tiles can be walked on, %d doors, %d triangles", static_cast<int>(g_floorRooms[g_solid->room].id),
+                dungeon::RoomName(static_cast<int>(g_floorRooms[g_solid->room].id)).c_str(),
+                static_cast<int>(std::count_if(g_solid->walk.begin(), g_solid->walk.end(), [](uint8_t w) { return w & solid::kWalk; })),
+                static_cast<int>(std::count(s.floor.begin(), s.floor.end(), uint8_t{1})), static_cast<int>(s.doors.size()),
+                static_cast<int>(s.mesh.size() / 3));
+        }
+        g_walks[g_solid->room] = std::move(g_solid->walk);
+        g_solid.reset();
+    }
+    size_t next = g_floorRooms.size();
+    float best = 1e18f;
+    for (size_t n = 0; n < g_floorRooms.size(); ++n) {
+        const rooms::Room& r = g_floorRooms[n];
+        if (g_walks.count(n))
+            continue;
+        const float x = r.origin.x + r.stepI.x * r.w * 0.5f + r.stepJ.x * r.h * 0.5f, z = r.origin.z + r.stepI.z * r.w * 0.5f + r.stepJ.z * r.h * 0.5f;
+        const float d = std::hypot(x - me.x, z - me.z) + (r.floor == floor ? 0.0f : 1e6f);
+        if (d < best) {
+            best = d;
+            next = n;
+        }
+    }
+    const bool floorDone = best >= 1e6f;
+    if (g_walks.size() != g_walksUsed && ((floorDone && !g_floorDone) || next == g_floorRooms.size() || GetTickCount() - g_walksAt >= kWalksEveryMs))
+        MakePlan();
+    g_floorDone = floorDone;
+    if (next == g_floorRooms.size())
+        return;
+    auto job = std::make_shared<Solid>();
+    job->room = next;
+    bool ok = false;
+    {
+        perf::Slow slow("minimap room mesh", static_cast<unsigned>(next));
+        ok = ShapeOf(next, &job->shape);
+    }
+    auto* arg = ok ? new std::shared_ptr<Solid>(job) : nullptr;
+    HANDLE thread = arg ? CreateThread(nullptr, 0, SolidThread, arg, 0, nullptr) : nullptr;
+    if (!thread) {
+        delete arg;
+        g_walks[next]; // (all its floor counts)
+        return;
+    }
+    CloseHandle(thread);
+    g_solid = std::move(job);
+}
+
 // On the tick: the plan when the rooms have changed, the lifts once a second, the way when you've moved.
 void UpdatePlan(const uint8_t* md, const game::Vec3& me)
 {
     if (const void* pf = game::CurrentPlayfield(); pf != g_dungeonPlayfield) {
         g_dungeonPlayfield = pf;
-        g_thingsLogged.clear();
+        g_thingsSeen.clear();
+        g_kindsLogged.clear();
         g_trip = rooms::Trip{};
         DropPlan();
     }
@@ -990,21 +1182,32 @@ void UpdatePlan(const uint8_t* md, const game::Vec3& me)
     }
     const bool debug = Cfg().minimap.debug;
     if (key != g_planKey) {
-        std::vector<rooms::Room> list;
-        ReadRooms(md, &list, &key);
-        std::vector<rooms::Door> doors;
+        g_floorRooms.clear();
+        ReadRooms(md, &g_floorRooms, &key);
+        g_doors.clear();
         for (const dungeon::Door& d : dungeon::Doors())
-            doors.push_back(rooms::Door{{d.at.x, d.at.z}, d.floor});
-        g_plan.Build(std::move(list), doors);
+            g_doors.push_back(rooms::Door{{d.at.x, d.at.z}, d.floor});
         g_planKey = key;
         g_planAt = GetTickCount();
-        g_goalsStale = true;
         uint64_t layout = 0xCBF29CE484222325ull; // (nothing of this run in it: no pointers)
-        for (const rooms::Room& r : g_plan.Rooms())
+        for (const rooms::Room& r : g_floorRooms)
             for (float f : {r.origin.x, r.origin.z, static_cast<float>(r.w), static_cast<float>(r.h), static_cast<float>(r.floor)})
                 layout = Mix64(layout, static_cast<uint32_t>(std::lround(f * 10.0f)));
-        g_layout = std::max(2u, static_cast<uint32_t>(layout ^ (layout >> 32)));
-        Log("[minimap] dungeon: %d rooms, %d door sides", static_cast<int>(g_plan.Rooms().size()), static_cast<int>(doors.size()));
+        const uint32_t was = std::exchange(g_layout, std::max(2u, static_cast<uint32_t>(layout ^ (layout >> 32))));
+        if (g_layout != was || dungeon::RoomCount() != static_cast<int>(g_floorRooms.size())) {
+            g_walks.clear();
+            g_solid.reset();
+        }
+        g_floorDone = false;
+        MakePlan();
+        g_thingsSeen.clear(); // (their floors)
+        g_lifts.clear();
+        std::set<int> floors;
+        for (const rooms::Room& r : g_plan.Rooms())
+            floors.insert(r.floor);
+        g_floors = static_cast<int>(floors.size());
+        Log("[minimap] dungeon: %d rooms on %d floors, %d door sides", static_cast<int>(g_plan.Rooms().size()), g_floors,
+            static_cast<int>(g_doors.size()));
         if (debug) {
             dungeon::LogRooms();
             for (size_t n = 0; n < g_plan.Rooms().size(); ++n) {
@@ -1014,21 +1217,35 @@ void UpdatePlan(const uint8_t* md, const game::Vec3& me)
             }
         }
     }
+    UpdateSolid(At<int>(md, kMdFloor), me);
     SettleTrip(md, me);
     const DWORD now = GetTickCount();
     if (now - g_thingsAt >= kThingsEveryMs) {
         g_thingsAt = now;
         for (const dungeon::Thing& t : dungeon::Things()) {
-            if (debug && g_thingsLogged.size() < 1500 && g_thingsLogged.insert((static_cast<uint64_t>(t.id.type) << 32) | t.id.instance).second)
-                Log("[dungeon] thing %u:%u \"%.60s\" at %.1f %.1f %.1f, template %d, mesh %d", t.id.type, t.id.instance, t.name.c_str(),
-                    t.at.x, t.at.y, t.at.z, n3::GetSkill(t.id, 23), n3::GetSkill(t.id, 12));
+            const uint64_t id = (static_cast<uint64_t>(t.id.type) << 32) | t.id.instance;
+            if (g_thingsSeen.count(id))
+                continue;
+            const std::string name = n3::Name(t.id);
+            const int item = n3::GetSkill(t.id, 23), mesh = n3::GetSkill(t.id, 12); // (stat 23: the item it's made from)
+            if (name.empty() && (item == 0 || item == n3::kNoValue))
+                continue; // the client doesn't know it yet
+            g_thingsSeen.insert(id);
+            // What a dungeon with floors holds, a line a kind (every object with Debug): how its lifts are known.
+            if (debug ? g_thingsSeen.size() < 1500 : g_floors > 1 && g_kindsLogged.size() < 60 && g_kindsLogged.emplace(item, name).second)
+                Log("[dungeon] thing %u:%u \"%.60s\" at %.1f %.1f %.1f, item %d, mesh %d", t.id.type, t.id.instance, name.c_str(), t.at.x,
+                    t.at.y, t.at.z, item, mesh);
             rooms::LiftKind kind;
-            if (!rooms::LiftOf(t.name, &kind) || std::any_of(g_lifts.begin(), g_lifts.end(), [&](const Lift& l) { return l.id.type == t.id.type && l.id.instance == t.id.instance; }))
+            if (!rooms::LiftOf(name, item, mesh, &kind))
                 continue;
             Lift lift{t.id, {kind, {t.at.x, t.at.z}, 0}};
             if (!g_plan.FloorOf(lift.lift.at, t.at.y, &lift.lift.floor))
                 lift.lift.floor = At<int>(md, kMdFloor); // (in a niche of no room: seen from the floor you're on)
-            Log("[minimap] lift \"%s\" at %.1f %.1f %.1f, floor %d", t.name.c_str(), t.at.x, t.at.y, t.at.z, lift.lift.floor);
+            rooms::Pos stand;
+            const int room = g_plan.RoomAt(lift.lift.at, lift.lift.floor, &stand);
+            const int number = room < 0 ? -1 : static_cast<int>(g_plan.Rooms()[static_cast<size_t>(room)].id);
+            Log("[minimap] lift \"%s\" at %.1f %.1f %.1f, floor %d, %.0f m away, room %d \"%s\"", name.c_str(), t.at.x, t.at.y, t.at.z,
+                lift.lift.floor, std::hypot(t.at.x - me.x, t.at.z - me.z), number, dungeon::RoomName(number).c_str());
             g_lifts.push_back(lift);
             g_goalsStale = true;
         }
@@ -1071,19 +1288,14 @@ void FlatLine(float x0, float y0, float x1, float y1, float width, uint32_t argb
     RenderFan(*RenderInstance, kFvf, v, 4, 0);
 }
 
-// The walls of the rooms the map shows.
+// The walls of every room on your floor, been in or not.
 void Walls(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
 {
-    const uint8_t* begin = At<const uint8_t*>(md, kMdRoomsBegin);
-    const uint8_t* end = At<const uint8_t*>(md, kMdRoomsEnd);
-    const std::vector<rooms::Room>& list = g_plan.Rooms();
-    if (!begin || end <= begin || static_cast<size_t>(end - begin) != list.size() * kRoomSize || !Begin(viewport, g_flat, nullptr))
+    if (g_plan.Rooms().empty() || !Begin(viewport, g_flat, nullptr))
         return;
     const int floor = At<int>(md, kMdFloor);
-    const bool knowAll = md[kMdKnowAll] != 0;
-    for (size_t n = 0; n < list.size(); ++n) {
-        const uint8_t* room = begin + n * kRoomSize;
-        if (At<uint32_t>(room, 0) != list[n].id || list[n].floor != floor || ((At<uint32_t>(room, kRoomArgb) & 0xFFFFFF) == 0 && !knowAll))
+    for (size_t n = 0; n < g_plan.Rooms().size(); ++n) {
+        if (g_plan.Rooms()[n].floor != floor)
             continue;
         for (const rooms::Wall& w : g_plan.Walls(n))
             FlatLine(cx + (w.a.x - me.x) * ppm, cy - (w.a.z - me.z) * ppm, cx + (w.b.x - me.x) * ppm, cy - (w.b.z - me.z) * ppm, kWallPx,
@@ -1561,14 +1773,14 @@ void MakeAtlases()
 }
 
 // Cell `i` of an atlas, size x size GUI units around (x, y), turned by `angle` (radians clockwise).
-void DrawCell(void* viewport, const Atlas& a, int i, float x, float y, float size, float angle)
+void DrawCell(void* viewport, const Atlas& a, int i, float x, float y, float size, float angle, uint32_t argb = 0xFFFFFFFF)
 {
     if (!a.tex || !Begin(viewport, g_textured, a.tex))
         return;
     const float k = static_cast<float>(a.cell) / a.size;
     const float u0 = (i % 4) * k, v0 = (i / 4) * k;
     const float c = std::cos(angle), s = std::sin(angle), h = size * 0.5f;
-    auto pt = [&](float dx, float dy, float u, float v) { return V(x + dx * c - dy * s, y + dx * s + dy * c, 0xFFFFFFFF, u, v); };
+    auto pt = [&](float dx, float dy, float u, float v) { return V(x + dx * c - dy * s, y + dx * s + dy * c, argb, u, v); };
     Vertex v[4] = {pt(-h, -h, u0, v0), pt(h, -h, u0 + k, v0), pt(h, h, u0 + k, v0 + k), pt(-h, h, u0, v0 + k)};
     RenderFan(*RenderInstance, kFvf, v, 4, 0);
     End(viewport, g_textured);
@@ -1982,12 +2194,17 @@ void Arrow(void* viewport, float cx, float cy, float size, float heading, uint32
     End(viewport, g_flat);
 }
 
-// You: the local map's arrow (its 16x16 cell, the 8x8 arrow in it), x zoom, pointing `heading`.
+// You: the local map's arrow (its 16x16 cell, the 8x8 arrow in it), x zoom, pointing `heading`, with a black outline (itself
+// in black, a pixel off each way).
 void PlayerArrow(void* viewport, float cx, float cy, float heading)
 {
-    if (g_arrowAtlas.tex)
+    if (g_arrowAtlas.tex) {
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                if (dx || dy)
+                    DrawCell(viewport, g_arrowAtlas, kArrowCellYou, cx + dx, cy + dy, 16.0f * g_zoom, heading, 0xFF000000);
         DrawCell(viewport, g_arrowAtlas, kArrowCellYou, cx, cy, 16.0f * g_zoom, heading);
-    else
+    } else
         Arrow(viewport, cx, cy, 4.0f * g_zoom, heading, 0xFFFFECAA, 0xFF141000);
 }
 
@@ -2121,7 +2338,7 @@ void Lifts(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, fl
         if (!art)
             art = MakeArt("clarity_minimap_lift", rooms::PaintLift(l.kind, back), rooms::kLiftArt);
         constexpr float s = rooms::kLiftArt;
-        Blit(viewport, art, std::round(x - s * 0.5f), std::round(y - s * 0.5f), s, s, 0.0f, 1.0f, 1.0f, 0xFFFFFFFF);
+        Blit(viewport, art, std::round(x - rooms::kLiftMid), std::round(y - rooms::kLiftMid), s, s, 0.0f, 1.0f, 1.0f, 0xFFFFFFFF);
     }
 }
 

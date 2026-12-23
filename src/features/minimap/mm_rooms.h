@@ -23,6 +23,7 @@ struct Room {
     Pos origin;           // tile (0, 0)'s middle
     Pos stepI, stepJ;     // to the next tile across / down (quarter turns only)
     std::vector<uint8_t> tiles; // w x h, 1 = floor
+    std::vector<uint8_t> shut;  // w x h or empty: walls between two tiles with floor, 1 = to the next one across, 2 = down
 };
 
 struct Door {
@@ -55,8 +56,13 @@ public:
     // The walls of the index-th room given to Build.
     const std::vector<Wall>& Walls(size_t index) const { return walls_[index]; }
 
-    // The floor of the room a place is in (the one nearest in height, if several are over each other). False: in none.
+    // The floor of the room a place is in (or right next to; the one nearest in height, if several are over each other).
+    // False: in none.
     bool FloorOf(Pos at, float y, int* floor) const;
+
+    // The room a place is in, or the one with floor nearest within two tiles (a lift may stand in a niche without floor of
+    // its own); `stand`: the place itself, or that floor tile's middle. -1: none.
+    int RoomAt(Pos at, int floor, Pos* stand) const;
 
     // The ways to the nearest of these places, on this floor.
     Ways Reach(int floor, const std::vector<Pos>& goals);
@@ -76,7 +82,6 @@ private:
     };
     bool Tile(const Room& r, int i, int j) const { return i >= 0 && j >= 0 && i < r.w && j < r.h && r.tiles[static_cast<size_t>(j) * r.w + i]; }
     bool Free(Pos a, Pos b, const std::vector<int>& rooms) const;
-    int RoomAt(Pos at, int floor, Pos* stand) const;
     const Graph& Corners(int floor);
     const Graph* Made(int floor) const;
 
@@ -97,9 +102,10 @@ constexpr float kDashOnPx = 5.0f, kDashOffPx = 4.0f, kDashWidthPx = 1.25f;
 // A lift button: the way it takes you.
 enum class LiftKind { Up, Down, Boss, Other, Exit }; // (Exit: not a lift, the place you came in at)
 
-// From the object's name: generated dungeons' "Button (up)", "Button (down)", "Button (boss)" and "Button (miniboss)";
-// anything else called a lift or an elevator is Other. False: not a lift.
-bool LiftOf(const std::string& name, LiftKind* kind);
+// Generated dungeons' lift buttons: told by the item they're made from (0: not known), their model, or their name,
+// "Button (up)", "(down)", "(boss)" and "(miniboss)"; anything else called a lift or an elevator is Other. False: not a
+// lift.
+bool LiftOf(const std::string& name, int item, int mesh, LiftKind* kind);
 
 struct LiftAt {
     LiftKind kind = LiftKind::Other;
@@ -122,12 +128,13 @@ bool Learn(Trip* trip, const std::vector<LiftAt>& lifts);
 // the lift the other way; on the entry floor the way out. Nothing in a place without lifts (a shop, a flat).
 void GoalsOn(const Trip& trip, const std::vector<LiftAt>& lifts, int floor, std::vector<Pos>* onward, std::vector<Pos>* back);
 
-constexpr uint32_t kOnwardRgb = 0x40E0D0, kBackRgb = 0xFFA63C, kBossRgb = 0xF0584C; // the ways and the badges' rims
+constexpr uint32_t kOnwardRgb = 0x40E0D0, kBackRgb = 0xFFA63C, kBossRgb = 0xF0584C; // the ways, a boss's lift
 
-// A lift's mark on the map: a dark badge with a rim in its way's colour (a boss's always red) and an arrow up / down, a
-// crown, both arrows, or a door for the way out.
-// Straight ARGB, kLiftArt x kLiftArt, its middle on the place.
-constexpr int kLiftArt = 32;
+// A lift's mark on the map: a small dark box with a rim in its way's colour (a boss's red) and a white arrow up / down, a
+// circle with a cross for a boss's (as on its button), both arrows for one that doesn't say, a door for the way out.
+// Straight ARGB, kLiftArt x kLiftArt, (kLiftMid, kLiftMid) on the place.
+constexpr int kLiftArt = 16;
+constexpr float kLiftMid = 7.5f, kLiftScale = 9.0f / 11.0f; // (the box's rim 9 px across)
 std::vector<uint32_t> PaintLift(LiftKind kind, bool back);
 
 } // namespace prk::minimap::rooms

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Clarity VERSION 0.1.36 LANGUAGES C CXX)
+project(Clarity VERSION 0.1.37 LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Anarchy Online is 32-bit: configure with -A Win32")
@@ -53,6 +53,7 @@ add_library(clarity SHARED
     src/features/pfmap/pfmap.cpp
     src/features/minimap/minimap.cpp
     src/features/minimap/mm_rooms.cpp
+    src/features/minimap/mm_solid.cpp
     src/features/timers/timers.cpp
     src/features/actionbars/ab_paint.cpp
     src/features/actionbars/actionbars.cpp

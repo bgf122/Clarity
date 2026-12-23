@@ -769,7 +769,10 @@ void DungeonScene(const std::wstring& path)
                     m.Blend(static_cast<int>(X(l.at)) - mr::kLiftArt / 2 + x, static_cast<int>(Y(l.at)) - mr::kLiftArt / 2 + y, v & 0xFFFFFF, (v >> 24) / 255.0f);
                 }
         }
-        m.Polygon({{X(me), Y(me) - 5}, {X(me) + 4, Y(me) + 4}, {X(me) - 4, Y(me) + 4}}, 0xFFECAA, 1.0f);
+        for (int k = 0; k < 9; ++k) { // you: outlined, as PlayerArrow does it
+            const float dx = static_cast<float>((k + 5) % 9 % 3 - 1), dy = static_cast<float>((k + 5) % 9 / 3 - 1); // (0, 0) last
+            m.Polygon({{X(me) + dx, Y(me) - 5 + dy}, {X(me) + 4 + dx, Y(me) + 4 + dy}, {X(me) - 4 + dx, Y(me) + 4 + dy}}, k == 8 ? 0xFFECAA : 0x000000, 1.0f);
+        }
         for (int y = 0; y < side; ++y)
             for (int x = 0; x < side; ++x) {
                 const float d = std::hypot(x + 0.5f - cx, y + 0.5f - cy);

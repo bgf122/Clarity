@@ -1,21 +1,20 @@
 #include "dungeon.h"
 
 #include "log.h"
-#include "n3.h"
 
 #include <windows.h>
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 namespace prk::dungeon {
 
 namespace {
 
 constexpr uint32_t kTypeCharacter = 50000;
-constexpr float kWholePlayfield = 5000.0f; // metres
-constexpr size_t kMaxRooms = 4096;
-constexpr int kDynelIdentity = 0x14; // n3Dynel_t (the vicinity list filters by the type there)
+constexpr size_t kMaxRooms = 4096, kMaxThings = 50000;
+constexpr int kDynelIdentity = 0x14; // n3Dynel_t (the game filters its lists by the type there)
 
 struct Quat {
     float x, y, z, w;
@@ -26,7 +25,7 @@ struct List { // VS2010 std::vector
     void** end;
 };
 
-using VicinityFn = void(__thiscall*)(const void* playfield, List* out, const game::Vec3* at, float range, uint32_t type);
+using ChildrenFn = const List*(__thiscall*)(void* playfield); // std::vector<n3Dynel_t*>&: all it holds
 using GetTilemapFn = const void*(__thiscall*)(const void* playfield);
 using RoomsFn = const List*(__thiscall*)(const void* playfield); // std::vector<n3Room_t*>&, inside GetRoom
 using RoomIntFn = int(__thiscall*)(const void* room);
@@ -35,9 +34,19 @@ using DoorPosFn = void(__thiscall*)(void* room, int door, const void* tilemap, g
 using RoomNameFn = const char*(__thiscall*)(const void* room);
 using RoomPosFn = const game::Vec3*(__thiscall*)(const void* room);
 using DynelPosFn = const game::Vec3*(__thiscall*)(const void* dynel);
-using CrtDeleteFn = void(__cdecl*)(void*);
+using TilePosFn = game::Vec3*(__thiscall*)(const void* room, game::Vec3* out, int x, int z, const void* tilemap);
+using ToMeshFn = void(__thiscall*)(const void* room, const game::Vec3* world, game::Vec3* out, const void* tilemap);
+using RoomIdFn = uint32_t(__thiscall*)(const void* room);
+using AcquireFn = const void*(__cdecl*)(const game::Identity* id);
+using ReleaseFn = void(__cdecl*)(const void* object);
+using TrianglesFn = void(__thiscall*)(const void* surface, void* list); // std::vector<Vector3_t>&
+using DeleteFn = void(__cdecl*)(void* memory);
 
-VicinityFn g_vicinity;
+constexpr int kRoomRect = 0x48;               // n3Room_t: its tiles in the tilemap, uint16 x0, z0, x1, z1 (the last not in it)
+constexpr uint32_t kTypeRoomSurface = 1000013; // the collision meshes' type in the game's database
+constexpr size_t kMaxPoints = 3 * 400000;
+
+ChildrenFn g_children;
 GetTilemapFn g_tilemap;
 RoomsFn g_rooms;
 RoomIntFn g_isDungeon, g_numDoors, g_floor;
@@ -46,8 +55,15 @@ DoorPosFn g_doorPos;
 RoomNameFn g_roomName;
 RoomPosFn g_roomPos;
 DynelPosFn g_dynelPos;
-CrtDeleteFn g_crtDelete;
-bool g_roomsOk = false, g_thingsOk = false;
+TilePosFn g_tilePos;
+ToMeshFn g_toMesh;
+RoomIdFn g_surfaceId;
+AcquireFn g_acquire;
+ReleaseFn g_release;
+TrianglesFn g_triangles;
+DeleteFn g_delete;
+const void* g_surfaceVtable;
+bool g_roomsOk = false, g_thingsOk = false, g_meshOk = false;
 
 template <typename T>
 bool Resolve(T& fn, const char* module, const char* name)
@@ -67,6 +83,17 @@ const List* RoomList(const void* playfield)
     if (!rooms || !rooms->first || rooms->last < rooms->first || static_cast<size_t>(rooms->last - rooms->first) > kMaxRooms)
         return nullptr;
     return rooms;
+}
+
+// The room, and the tilemap it's part of; null if there's no such room.
+void* RoomOf(int room, const void** tilemap)
+{
+    const void* playfield = game::CurrentPlayfield();
+    const List* rooms = RoomList(playfield);
+    if (!g_meshOk || !rooms || room < 0 || room >= rooms->last - rooms->first)
+        return nullptr;
+    *tilemap = g_tilemap(playfield);
+    return *tilemap ? rooms->first[room] : nullptr;
 }
 
 } // namespace
@@ -98,11 +125,87 @@ bool Init()
             g_roomsOk = false;
         }
     }
-    g_thingsOk = Resolve(g_vicinity, n3,
-                         "?GetVicinityDynelList@n3Playfield_t@@QBEXAAV?$vector@PAVn3Dynel_t@@V?$allocator@PAVn3Dynel_t@@@std@@@std@@ABVVector3_t@@MW4TypeID_e@@@Z");
+    g_thingsOk = Resolve(g_children, n3,
+                         "?GetDynelChildren@n3Playfield_t@@QAEAAV?$vector@PAVn3Dynel_t@@V?$allocator@PAVn3Dynel_t@@@std@@@std@@XZ");
     g_thingsOk &= Resolve(g_dynelPos, n3, "?GetGlobalPos@n3Dynel_t@@QBEABVVector3_t@@XZ");
-    g_thingsOk &= Resolve(g_crtDelete, "msvcr100.dll", "??3@YAXPAX@Z");
+    g_meshOk = Resolve(g_tilePos, n3, "?GetTileCenterGlobalPos@n3Room_t@@QBE?AVVector3_t@@HHPBVn3Tilemap_t@@@Z");
+    g_meshOk &= Resolve(g_toMesh, n3, "?CalcTemplatePosFromGlobalPos@n3Room_t@@QBEXABVVector3_t@@AAV2@PBVn3Tilemap_t@@@Z");
+    g_meshOk &= Resolve(g_surfaceId, n3, "?GetSurfaceInstanceID@n3Zone_t@@QBEIXZ"); // (a room is a zone)
+    g_meshOk &= Resolve(g_acquire, n3, "?AquireFromRDB@DBCacheManager_t@@SAPBVDbObject_t@@ABVIdentity_t@@@Z");
+    g_meshOk &= Resolve(g_release, n3, "?ReleaseObject@DBCacheManager_t@@SAXPBVDbObject_t@@@Z");
+    g_meshOk &= Resolve(g_triangles, n3,
+                        "?GetAllTriangles@n3SurfaceResource_t@@QAEXAAV?$vector@VVector3_t@@V?$allocator@VVector3_t@@@std@@@std@@@Z");
+    g_meshOk &= Resolve(g_surfaceVtable, n3, "??_7n3SurfaceResource_t@@6BDbObject_t@@@");
+    g_meshOk &= Resolve(g_delete, "msvcr100.dll", "??3@YAXPAX@Z");
     return g_roomsOk;
+}
+
+int RoomCount()
+{
+    const List* rooms = RoomList(game::CurrentPlayfield());
+    return rooms ? static_cast<int>(rooms->last - rooms->first) : 0;
+}
+
+std::vector<game::Vec3> FloorCorners(int room)
+{
+    std::vector<game::Vec3> out;
+    const void* tilemap = nullptr;
+    const void* r = RoomOf(room, &tilemap);
+    if (!r)
+        return out;
+    uint16_t rect[4];
+    memcpy(rect, static_cast<const uint8_t*>(r) + kRoomRect, sizeof rect);
+    if (rect[2] <= rect[0] || rect[3] <= rect[1] || rect[2] - rect[0] > 512 || rect[3] - rect[1] > 512)
+        return out;
+    if (rect[2] - rect[0] < 2 || rect[3] - rect[1] < 2)
+        return out;
+    // A tile's height is its far corner's, though the position the game gives with it is its middle's: half a tile on. The
+    // near corners of the first row and column belong to the tiles before them.
+    game::Vec3 first{}, across{}, down{};
+    g_tilePos(r, &first, rect[0], rect[1], tilemap);
+    g_tilePos(r, &across, rect[0] + 1, rect[1], tilemap);
+    g_tilePos(r, &down, rect[0], rect[1] + 1, tilemap);
+    const float hx = (across.x + down.x) * 0.5f - first.x, hz = (across.z + down.z) * 0.5f - first.z;
+    for (int z = rect[1] ? rect[1] - 1 : 0; z < rect[3]; ++z)
+        for (int x = rect[0] ? rect[0] - 1 : 0; x < rect[2]; ++x) {
+            game::Vec3 at{};
+            g_tilePos(r, &at, x, z, tilemap);
+            at.x += hx;
+            at.z += hz;
+            out.push_back(at);
+        }
+    return out;
+}
+
+std::vector<game::Vec3> Mesh(int room)
+{
+    std::vector<game::Vec3> out;
+    const void* tilemap = nullptr;
+    const void* r = RoomOf(room, &tilemap);
+    const game::Identity id{kTypeRoomSurface, r ? g_surfaceId(r) : 0};
+    const void* surface = r && id.instance ? g_acquire(&id) : nullptr;
+    if (!surface)
+        return out;
+    if (*static_cast<const void* const*>(surface) == g_surfaceVtable) {
+        struct { game::Vec3* first; game::Vec3* last; game::Vec3* end; } list{}; // VS2010 std::vector (msvcr100's memory)
+        g_triangles(surface, &list);
+        if (list.first && list.last > list.first && static_cast<size_t>(list.last - list.first) <= kMaxPoints)
+            out.assign(list.first, list.last);
+        if (list.first)
+            g_delete(list.first);
+    }
+    g_release(surface);
+    return out;
+}
+
+bool ToMesh(int room, const game::Vec3& world, game::Vec3* out)
+{
+    const void* tilemap = nullptr;
+    const void* r = RoomOf(room, &tilemap);
+    if (!r)
+        return false;
+    g_toMesh(r, &world, out, tilemap);
+    return true;
 }
 
 std::vector<Door> Doors()
@@ -138,27 +241,31 @@ std::vector<Door> Doors()
 std::vector<Thing> Things()
 {
     std::vector<Thing> out;
-    const void* playfield = game::CurrentPlayfield();
-    game::Vec3 me{};
-    if (!g_thingsOk || !playfield || !n3::Position(game::Identity{kTypeCharacter, game::ClientInstance()}, &me))
+    void* playfield = const_cast<void*>(game::CurrentPlayfield());
+    const List* list = g_thingsOk && playfield ? g_children(playfield) : nullptr;
+    if (!list || !list->first || list->last < list->first || static_cast<size_t>(list->last - list->first) > kMaxThings)
         return out;
-    List list{}; // (msvcr100's memory)
-    g_vicinity(playfield, &list, &me, kWholePlayfield, 0); // type 0: any
-    for (void** p = list.first; p && p != list.last; ++p) {
-        Thing t;
+    for (void** p = list->first; p != list->last; ++p) {
         if (!*p)
             continue;
+        Thing t;
         t.id = *reinterpret_cast<const game::Identity*>(static_cast<const uint8_t*>(*p) + kDynelIdentity);
         if (t.id.type == kTypeCharacter)
             continue;
         if (const game::Vec3* at = g_dynelPos(*p))
             t.at = *at;
-        t.name = n3::Name(t.id);
-        out.push_back(std::move(t));
+        out.push_back(t);
     }
-    if (list.first)
-        g_crtDelete(list.first);
     return out;
+}
+
+std::string RoomName(int room)
+{
+    const List* rooms = RoomList(game::CurrentPlayfield());
+    if (!rooms || room < 0 || room >= rooms->last - rooms->first || !rooms->first[room])
+        return {};
+    const char* name = g_roomName(rooms->first[room]);
+    return name ? std::string(name, strnlen(name, 40)) : std::string();
 }
 
 void LogRooms()

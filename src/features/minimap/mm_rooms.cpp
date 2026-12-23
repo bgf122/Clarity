@@ -77,7 +77,9 @@ void Plan::Build(std::vector<Room> rooms, const std::vector<Door>& doors)
         for (int j = 0; j < r.h; ++j)
             for (int i = 0; i < r.w; ++i)
                 for (int s = 0; s < 4; ++s)
-                    edge[(static_cast<size_t>(j) * r.w + i) * 4 + s] = Tile(r, i, j) && !Tile(r, i + kDi[s], j + kDj[s]);
+                    edge[(static_cast<size_t>(j) * r.w + i) * 4 + s] =
+                        Tile(r, i, j) && (!Tile(r, i + kDi[s], j + kDj[s]) || // (a wall between two tiles: once)
+                                          (s % 2 && !r.shut.empty() && (r.shut[static_cast<size_t>(j) * r.w + i] & (s == 1 ? 1 : 2))));
         const std::vector<uint8_t> all = edge; // (both rooms list a door: the second time finds the same opening)
         for (const auto& [di, dj] : mine) {
             bool opened = false;
@@ -171,16 +173,20 @@ bool Plan::FloorOf(Pos at, float y, int* floor) const
     for (const Room& r : rooms_) {
         float i, j;
         Local(r, at, &i, &j);
-        if (Tile(r, static_cast<int>(std::lround(i)), static_cast<int>(std::lround(j))) && std::fabs(r.y - y) < best) {
-            best = std::fabs(r.y - y);
+        const int ci = static_cast<int>(std::lround(i)), cj = static_cast<int>(std::lround(j));
+        bool beside = false; // (on a crate or a ledge that isn't room)
+        for (int dj = -2; dj <= 2; ++dj)
+            for (int di = -2; di <= 2; ++di)
+                beside = beside || Tile(r, ci + di, cj + dj);
+        const float off = std::fabs(r.y - y) + (Tile(r, ci, cj) ? 0.0f : 1000.0f);
+        if (beside && off < best) {
+            best = off;
             *floor = r.floor;
         }
     }
     return best < kFar;
 }
 
-// The room a place is in, or the one with floor nearest within two tiles (a lift may stand in a niche without floor of
-// its own); `stand`: the place itself, or that floor tile's middle. -1: none.
 int Plan::RoomAt(Pos at, int floor, Pos* stand) const
 {
     int found = -1;
@@ -426,8 +432,20 @@ std::vector<Wall> Dashes(const std::vector<Pos>& line, float on, float off)
     return out;
 }
 
-bool LiftOf(const std::string& name, LiftKind* kind)
+bool LiftOf(const std::string& name, int item, int mesh, LiftKind* kind)
 {
+    static constexpr struct {
+        int item, mesh; // Rubi-Ka's, then Shadowlands'
+        LiftKind kind;
+    } kButtons[] = {
+        {159869, 159488, LiftKind::Up}, {159863, 159486, LiftKind::Down}, {159864, 159484, LiftKind::Boss}, {234529, 233073, LiftKind::Up},
+        {234528, 233076, LiftKind::Down}, {234525, 233079, LiftKind::Boss}, {234527, 233077, LiftKind::Boss},
+    };
+    for (const auto& b : kButtons)
+        if (item == b.item || mesh == b.mesh) {
+            *kind = b.kind;
+            return true;
+        }
     std::string s = " "; // lower case, everything but letters a single space
     for (char c : name) {
         c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
@@ -493,34 +511,46 @@ std::vector<uint32_t> PaintLift(LiftKind kind, bool back)
 {
     gfx::Canvas c;
     c.Reset(kLiftArt, kLiftArt);
-    constexpr float m = kLiftArt * 0.5f;
+    // Drawn as a 13 px mark and scaled down whole, so that only its size changes.
+    constexpr float k = kLiftScale;
+    auto X = [&](float v) { return kLiftMid + v * k; };
+    auto rect = [&](float x0, float y0, float x1, float y1, float round, uint32_t top, uint32_t bottom) {
+        c.RoundRect(X(x0), X(y0), X(x1), X(y1), round * k, top, bottom, 1.0f);
+    };
+    auto box = [&](float half, float round, uint32_t top, uint32_t bottom) { rect(-half, -half, half, half, round, top, bottom); };
+    auto bar = [&](float x0, float y0, float x1, float y1) { rect(x0, y0, x1, y1, 0.0f, 0xFFFFFF, 0xFFFFFF); };
+    auto head = [&](float x0, float y0, float x1, float y1, float x2, float y2) {
+        c.Polygon({{X(x0), X(y0)}, {X(x1), X(y1)}, {X(x2), X(y2)}}, 0xFFFFFF, 1.0f);
+    };
     const uint32_t rim = kind == LiftKind::Boss ? kBossRgb : back ? kBackRgb : kOnwardRgb;
-    c.RoundRect(m - 8.0f, m - 8.0f, m + 8.0f, m + 8.0f, 4.0f, 0x0B0C0E, 0x0B0C0E, 1.0f);
-    c.RoundRect(m - 7.0f, m - 7.0f, m + 7.0f, m + 7.0f, 3.0f, rim, (rim >> 2 & 0x3F3F3F) * 3, 1.0f);
-    c.RoundRect(m - 5.5f, m - 5.5f, m + 5.5f, m + 5.5f, 2.0f, 0x15181B, 0x15181B, 1.0f);
+    box(6.5f, 3.0f, 0x0B0C0E, 0x0B0C0E);
+    box(5.5f, 2.0f, rim, (rim >> 2 & 0x3F3F3F) * 3);
+    box(4.5f, 1.0f, 0x15181B, 0x15181B);
     switch (kind) {
     case LiftKind::Up:
     case LiftKind::Down: {
         const float d = kind == LiftKind::Up ? 1.0f : -1.0f; // the arrow: a head and a stem
-        c.Polygon({{m, m - 4.5f * d}, {m + 4.2f, m + 0.2f * d}, {m - 4.2f, m + 0.2f * d}}, 0xFFFFFF, 1.0f);
-        c.RoundRect(m - 1.5f, std::min(m, m + 4.0f * d), m + 1.5f, std::max(m, m + 4.0f * d), 0.0f, 0xFFFFFF, 0xFFFFFF, 1.0f);
+        head(0.0f, -4.0f * d, 4.0f, 0.5f * d, -4.0f, 0.5f * d);
+        bar(-1.5f, std::min(0.0f, 3.5f * d), 1.5f, std::max(0.0f, 3.5f * d));
         break;
     }
-    case LiftKind::Boss: // a crown
-        c.Polygon({{m - 4.5f, m - 3.0f}, {m - 0.5f, m + 2.5f}, {m - 4.0f, m + 2.5f}}, 0xFFFFFF, 1.0f);
-        c.Polygon({{m, m - 4.2f}, {m + 2.8f, m + 2.5f}, {m - 2.8f, m + 2.5f}}, 0xFFFFFF, 1.0f);
-        c.Polygon({{m + 4.5f, m - 3.0f}, {m + 4.0f, m + 2.5f}, {m + 0.5f, m + 2.5f}}, 0xFFFFFF, 1.0f);
-        c.RoundRect(m - 4.0f, m + 2.0f, m + 4.0f, m + 4.0f, 0.0f, 0xFFFFFF, 0xFFFFFF, 1.0f);
+    case LiftKind::Boss: // a circle with a cross in it from edge to edge, as on the lift's button
+        box(4.5f, 4.5f, 0xFFFFFF, 0xFFFFFF);
+        box(3.5f, 3.5f, 0x15181B, 0x15181B);
+        bar(-4.0f, -0.5f, 4.0f, 0.5f);
+        bar(-0.5f, -4.0f, 0.5f, 4.0f);
         break;
     case LiftKind::Exit: // a doorway, an arrow out of it
-        c.RoundRect(m - 4.5f, m - 4.5f, m + 0.5f, m + 4.5f, 0.0f, 0xFFFFFF, 0xFFFFFF, 1.0f);
-        c.RoundRect(m - 3.0f, m - 3.0f, m + 0.5f, m + 3.0f, 0.0f, 0x15181B, 0x15181B, 1.0f);
-        c.RoundRect(m - 1.5f, m - 1.0f, m + 2.0f, m + 1.0f, 0.0f, 0xFFFFFF, 0xFFFFFF, 1.0f);
-        c.Polygon({{m + 1.5f, m - 3.0f}, {m + 4.8f, m}, {m + 1.5f, m + 3.0f}}, 0xFFFFFF, 1.0f);
+        // (its lines on whole pixels once scaled)
+        bar(-2.5f / k, -2.5f / k, -1.5f / k, 2.5f / k);
+        bar(-2.5f / k, -2.5f / k, 0.5f / k, -1.5f / k);
+        bar(-2.5f / k, 1.5f / k, 0.5f / k, 2.5f / k);
+        bar(-0.5f / k, -0.5f / k, 1.5f, 0.5f / k);
+        head(1.5f, -2.5f, 4.2f, 0.0f, 1.5f, 2.5f);
         break;
     case LiftKind::Other:
-        c.Polygon({{m, m - 4.5f}, {m + 3.8f, m - 0.8f}, {m - 3.8f, m - 0.8f}}, 0xFFFFFF, 1.0f);
-        c.Polygon({{m, m + 4.5f}, {m - 3.8f, m + 0.8f}, {m + 3.8f, m + 0.8f}}, 0xFFFFFF, 1.0f);
+        head(0.0f, -3.6f, 3.0f, -0.6f, -3.0f, -0.6f);
+        head(0.0f, 3.6f, -3.0f, 0.6f, 3.0f, 0.6f);
         break;
     }
     std::vector<uint32_t> out(static_cast<size_t>(kLiftArt) * kLiftArt);

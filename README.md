@@ -42,7 +42,7 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
   - It draws what the game's local map draws, at the same scale: dungeon rooms, outdoor ground, and the same markers and arrows. They update as often as the game's do.
   - A compass on its frame: N, E, S and W, a light marker on the outer rim pointing the way you face, and a gold marker on the inner ring pointing at your mission when it's in the same playfield.
   - **+ / −** zoom from 75% to 150%.
-  - Indoors, walls round each room, open at the doors. In missions with several floors, badges for the lifts (up, down, boss) and the way out, and the shortest way as dashed lines: teal onward (the lift going the way the first floor's does, or the boss's), amber back (the other lift, or out).
+  - Indoors, walls round every room on your floor, been in or not, open at the doors; closed-off areas, such as the inside of rock, are left out. In missions with several floors, badges for the lifts (up, down, boss) and the way out, and the shortest way as dashed lines: teal onward (the lift going the way the first floor's does, or the boss's), amber back (the other lift, or out).
   - Drag it to move it. Once it's locked, dragging inside it looks around, and a click centres it on you again.
   - The game's map button and key show and hide it, and its own local map window stays closed. The planet map still opens.
   - Settings: Enabled, Locked, Size and Opacity.

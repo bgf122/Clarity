@@ -2,6 +2,15 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.37
+
+### Minimap
+- **Every room on your floor is outlined**, also the ones you haven't been in yet.
+- **Closed-off areas no longer look like floor.** The inside of rock and thick walls is left out, and thin walls inside a room are drawn too. A wall only shows where there's no way through: anything you can get over, such as a statue or a rock, is floor.
+- The dashed lines go by the same walls.
+- **Smaller lift badges**, and the boss lift has the crosshair from its button instead of a crown.
+- **Your arrow has a black outline**, so it's easier to see.
+
 ## 0.1.36
 
 ### Minimap

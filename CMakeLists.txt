@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Clarity VERSION 0.1.38 LANGUAGES C CXX)
+project(Clarity VERSION 0.1.39 LANGUAGES C CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Anarchy Online is 32-bit: configure with -A Win32")
@@ -78,6 +78,8 @@ add_library(clarity SHARED
     src/features/meter/dm_data.cpp
     src/features/meter/dm_paint.cpp
     src/features/meter/meter.cpp
+    src/features/friends/fr_paint.cpp
+    src/features/friends/friends.cpp
     ${CMAKE_BINARY_DIR}/generated/clarity.rc
 )
 set_target_properties(clarity PROPERTIES OUTPUT_NAME dinput)
@@ -110,6 +112,7 @@ add_executable(clarity_preview
     src/features/minimap/mm_rooms.cpp
     src/features/meter/dm_data.cpp
     src/features/meter/dm_paint.cpp
+    src/features/friends/fr_paint.cpp
 )
 target_compile_definitions(clarity_preview PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 target_compile_options(clarity_preview PRIVATE /W4 /permissive- /utf-8)

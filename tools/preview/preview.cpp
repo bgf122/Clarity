@@ -15,6 +15,7 @@
 #include "../../src/features/auras/au_paint.h"
 #include "../../src/features/lootroll/lr_paint.h"
 #include "../../src/features/menu/cm_paint.h"
+#include "../../src/features/friends/fr_paint.h"
 #include "../../src/features/meter/dm_paint.h"
 #include "../../src/features/teamloot/tl_paint.h"
 
@@ -960,6 +961,59 @@ void PostScene(const std::wstring& path)
 }
 
 // The /clarity window's content: some features on, some off, the pointer over one.
+// The friends window: everyone at a larger size, scrolled down to the ones to add at the least size, and empty.
+void FriendsScene(const std::wstring& path)
+{
+    namespace fp = prk::friends::paint;
+    fp::EnsureFonts();
+    const wchar_t* offline[] = {L"Ravenlock", L"Brightforge", L"Quillon", L"Moss", L"Tinkerbelle", L"Ashgrove", L"Zephyrine", L"Oldtimer", L"Copperhead"};
+    std::vector<fp::Person> people = {{1, L"Neonblade", 220, 1, true, true, fp::ZoneName(655, L"Andromeda")},
+                                      {2, L"Hexafix", 218, 4, true, true, fp::ZoneName(1186, L"")},
+                                      {3, L"Averylongcharacter", 205, 11, true, true, L"Unicorn Outpost to sector 7"},
+                                      {4, L"Gearhart", 150, 3, true, true, fp::ZoneName(80804, L"")},
+                                      {5, L"", 0, 0, true, false},
+                                      {6, L"Tradewind", 220, 7, false, false, L"", L"Secondchar"},
+                                      {7, L"Marrow", 0, 0, false, false, L"", L"Secondchar, Thirdchar"},
+                                      {8, L"Lanternjaw", 87, 14, false, false, L"", L"Thirdchar", true}};
+    uint32_t id = 20;
+    for (const wchar_t* name : offline)
+        people.push_back({id, name, 60 + id * 5, id % 12 + 1, true, false}), ++id;
+    const std::vector<fp::Row> rows = fp::Rows(people, L"Firstchar");
+    const int count = static_cast<int>(rows.size());
+    fp::View scrolled;
+    scrolled.first = count - fp::kMinRows;
+    for (int i = 0; i < count; ++i)
+        if (rows[static_cast<size_t>(i)].person.name == L"Tradewind")
+            scrolled.hover = i;
+    // The Add button is where it's painted, and only there.
+    int hits = 0;
+    for (int y = 0; y < fp::Height(fp::kMinRows); ++y)
+        for (int x = 0; x < fp::kMinW; ++x)
+            hits += fp::HitAt(x, y, fp::kMinW, fp::Height(fp::kMinRows), rows, scrolled.first) == scrolled.hover;
+    const bool right = rows.size() == people.size() - 1 + 3 && hits == 58 * 17 && scrolled.hover >= 0;
+    wprintf(L"friends rows and buttons: %ls\n", right ? L"right" : L"WRONG");
+    const int pad = 16, wide = 520;
+    Canvas c;
+    c.Reset(pad * 3 + wide + fp::kMinW, pad * 2 + fp::Height(count));
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x2A3A30, 1.0f);
+    Canvas m;
+    m.Reset(wide, fp::Height(count));
+    fp::Paint(m, rows, {});
+    c.Paste(m, pad, pad);
+    m.Reset(fp::kMinW, fp::Height(fp::kMinRows));
+    fp::Paint(m, rows, scrolled);
+    c.Paste(m, pad * 2 + wide, pad);
+    m.Reset(fp::kMinW, fp::Height(fp::kMinRows));
+    fp::Paint(m, {}, {});
+    c.Paste(m, pad * 2 + wide, pad * 2 + fp::Height(fp::kMinRows));
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
 // The damage meter: a fight, a larger window with everyone, one dealer's sources, a list to scroll, and empty.
 void MeterScene(const std::wstring& path)
 {
@@ -1164,6 +1218,7 @@ int wmain(int argc, wchar_t** argv)
     DungeonScene(dir + L"\\minimap_dungeon.png");
     MeterScene(dir + L"\\damage_meter.png");
     PostScene(dir + L"\\damage_meter_post.png");
+    FriendsScene(dir + L"\\friends.png");
     TeamLootScene(dir + L"\\teamloot.png");
     Scene(dir + L"\\actionbars.png", 1.0f, false);
     Scene(dir + L"\\actionbars_hide_empty.png", 1.0f, true);

@@ -19,6 +19,7 @@
 #include "features/buffs/buffs.h"
 #include "features/pfmap/pfmap.h"
 #include "features/fct/fct.h"
+#include "features/friends/friends.h"
 #include "features/hideui/hideui.h"
 #include "features/nameplates/nameplates.h"
 #include "features/settings/settings.h"
@@ -82,6 +83,7 @@ DWORD WINAPI InitThread(void*)
         prk::teamloot::Install();   // (likewise: the team window's loot options)
         prk::meter::Install();      // /dd (likewise)
         prk::menu::Install();       // /clarity
+        prk::friends::Install();
         prk::nameplates::Install();
         prk::hideui::Install();
         prk::effects::Install();

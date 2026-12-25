@@ -30,6 +30,7 @@ const Command kCommands[] = {
     {L"/clarity", L"this window"},
     {L"/auras", L"pick the nano lines the missing buff alert watches"},
     {L"/dd", L"damage meter: who dealt how much  (/dd reset: empty it)"},
+    {L"/friends", L"the friends of all your characters: level, profession, zone"},
     {L"/lootroll", L"the last loot rolls  (/lootroll test: samples)"},
 };
 constexpr int kCommandCount = static_cast<int>(sizeof kCommands / sizeof kCommands[0]);

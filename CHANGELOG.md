@@ -2,6 +2,17 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.39
+
+### Friends (new)
+- **One friends list for all your characters.** Type `/friends` to open it, and again to close it.
+- **See level, profession and zone.** Friends who are online come first, and their zone updates as they move around. Offline friends show their level and profession.
+- **Add friends from your other characters.** Those missing on the character you're playing are at the bottom, with the name of the character who has them and an **Add** button. Clarity never adds anyone by itself.
+- Log in once on each character with Clarity to get its friends into the list.
+
+### Other
+- With two or more games running from the same folder, each one now has its own log file (`Clarity.log`, `Clarity-2.log` and so on) instead of writing over each other's.
+
 ## 0.1.38
 
 ### Damage Meter

@@ -83,6 +83,11 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
   - Hits the server sends without saying who dealt them are left out, so another player's damage can show lower than it is. Your own is always complete.
   - It counts while the window is closed too, and doesn't depend on what your chat windows show. The window remembers its size and place per character.
 
+- **Friends**: type `/friends` to open one list with the friends of all your characters, and again to close it.
+  - Friends who are online come first, with their level, profession and the zone they're in, which updates as they move. Offline friends show their level and profession.
+  - Friends that only your other characters have are at the bottom, with the character who has them. **Add** puts one on the list of the character you're playing. Clarity never adds anyone by itself.
+  - A character's friends are known once you've logged in on it with Clarity. They're kept in `ClarityFriends.ini` in the client folder.
+
 - **Show alien mission layout** (Options > Clarity > Misc, off by default): in the alien mission zones the game draws the map's rooms black on the black map. Clarity draws them in green, with or without ao-vk.
 
 - **Settings tab.** The game's Options window gets a **Clarity** tab, and changes apply immediately. Everything is also in `Clarity.ini`: fonts, colours and the finer settings.

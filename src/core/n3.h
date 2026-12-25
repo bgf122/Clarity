@@ -39,6 +39,7 @@ bool Init();
 
 int GetSkill(const game::Identity& id, int stat);
 std::string Name(const game::Identity& id);
+std::string PlayfieldName(uint32_t playfield); // the game's name of a zone (N3Msg_GetPFName), empty if it has none
 // An item's name colour (0xRRGGBB) by its rarity, as the game's windows show it: N3Msg_GetRarityColor's name ("CCItemNormal")
 // looked up in the active GUI's TextColors.xml. An item without a rarity has a colour too (CCItemUnknown). 0 if it can't be read.
 uint32_t RarityRgb(const game::Identity& item);

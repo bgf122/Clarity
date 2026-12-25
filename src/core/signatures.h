@@ -74,6 +74,12 @@
 // 0x40000 ctrl, 0x80000 alt.
 #define SIG_KEYBIND_MANAGER "GUI.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 51 A1 ?? ?? ?? ?? 85 C0 75 23 6A 28 E8"
 
+// GUI.dll: the Friends window's "Befriend", __thiscall(FriendListNode_c*): the chat connection's getter (the E8 at +7;
+// 0x1002BAE5, its +0x30 = the ppj::Client_c, null without a connection), then 0x28 "ID" with one byte of 1 for the
+// character at the node's +0x28, sent with the E8 at +0x29: void __thiscall(client, uint32_t instance, const uint8_t*
+// data, int length), ret 0xC (0x1016C91A). Client VA 0x100A6940.
+#define SIG_BEFRIEND "GUI.dll", "55 8B EC 51 56 8B F1 E8 ?? ?? ?? ?? 83 78 30 00 74 1C C6 45 FF 01 E8 ?? ?? ?? ?? 8B 40 30 6A 01 8D 4D FF 51 FF 76 28 8B C8 E8"
+
 // GUI.dll: a chat group's send, void __thiscall(ChatGroup* ecx, int window, const std::string* text, int mode,
 // const TextMacro_t* macro), ret 0x10 - what the chat window and /whisper, /shout, /me (0x1009CAF6) call.
 // mode 0 say, 1 whisper, 2 shout, 3 /me. The group: +0x28 its name, +0x48 / +0x4C its id (0x40000002, 0 =

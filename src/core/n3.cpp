@@ -59,6 +59,8 @@ FontSystemFn g_fontSystem;
 GetColorFn g_getColor;
 
 InstanceFn g_instance;
+using GetPfNameFn = const char*(__thiscall*)(const void* self, uint32_t playfield);
+GetPfNameFn g_getPfName;
 GetSkillFn g_getSkill;
 GetNameFn g_getName;
 GetNameFn g_getRarityColor; // (the same signature)
@@ -105,6 +107,7 @@ bool Init()
     // Rarity colours: optional, RarityRgb says 0 without them.
     Resolve(g_getRarityColor, "Interfaces.dll", "?N3Msg_GetRarityColor@N3InterfaceModule_t@@QBEPBDABVIdentity_t@@0@Z");
     Resolve(g_parseHtmlColor, "GUI.dll", "?ParseHTMLColor@HTMLParser_c@@SAIABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z");
+    Resolve(g_getPfName, "Interfaces.dll", "?N3Msg_GetPFName@N3InterfaceModule_t@@QBEPBDI@Z"); // optional (friends)
     // Targets (the bars): optional, FightTarget / SelectedTarget report none without them.
     Resolve(g_getAttacking, "Interfaces.dll", "?N3Msg_GetAttackingID@N3InterfaceModule_t@@QBE_NAAVIdentity_t@@@Z");
     Resolve(g_inputConfig, "GUI.dll", "?GetInstance@InputConfig_t@@SAPAV1@XZ");
@@ -131,6 +134,13 @@ std::string Name(const game::Identity& id)
     void* m = Module();
     const game::Identity none{0, 0};
     const char* s = m ? g_getName(m, id, none) : nullptr;
+    return s ? s : "";
+}
+
+std::string PlayfieldName(uint32_t playfield)
+{
+    void* m = Module();
+    const char* s = m && g_getPfName ? g_getPfName(m, playfield) : nullptr;
     return s ? s : "";
 }
 

@@ -44,7 +44,7 @@ struct TeamList { // std::vector<TeamEntry_t*>
     uint8_t** first;
     uint8_t** last;
 };
-constexpr int kEntryName = 0x00, kEntryId = 0x1C; // TeamEntry_t: a std::string, an Identity (GUI 0x10102610)
+constexpr int kEntryName = 0x00, kEntryId = 0x1C, kEntryProfession = 0x2C; // TeamEntry_t: a std::string, an Identity, an int (GUI 0x10102610)
 constexpr int kRaidTeams = 6;
 const TeamList*(__thiscall* g_teamList)(void* self, int team); // one of the raid's teams; without a raid, yours; null: no team
 bool(__thiscall* g_inRaid)(void* self);
@@ -288,7 +288,7 @@ uint32_t PetOwner(const game::Identity& id)
     return owner == kNoValue ? 0 : static_cast<uint32_t>(owner);
 }
 
-bool InMyTeam(uint32_t instance, std::string* name)
+bool InMyTeam(uint32_t instance, std::string* name, int* profession)
 {
     void* m = Module();
     if (!m || !g_teamList || !instance)
@@ -301,6 +301,7 @@ bool InMyTeam(uint32_t instance, std::string* name)
                 continue;
             const auto* s = reinterpret_cast<const GameString*>(*p + kEntryName);
             name->assign(s->c_str(), s->size);
+            *profession = *reinterpret_cast<const int*>(*p + kEntryProfession);
             return true;
         }
     }

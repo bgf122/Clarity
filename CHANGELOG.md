@@ -2,6 +2,14 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.38
+
+### Damage Meter
+- **History**: a new tab with your last 100 fights, newest first. Each shows when it started, its main target, damage, DPM and how long it lasted. Click a fight to see who did what in it, and **Post** it like any other. **Reset** clears the list too.
+- **A new look for posted reports.** The table behind the link has straight columns, each player's profession icon, and the top player in gold. DPM comes first, then damage, then share.
+- **Everyone is listed.** A big raid's report goes on over several lines in chat, a page each, instead of leaving people out.
+- The weapon makers' adverts at the end of posts are gone.
+
 ## 0.1.37
 
 ### Minimap

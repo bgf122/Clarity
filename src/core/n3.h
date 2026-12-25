@@ -17,6 +17,7 @@ constexpr int kStatNano = 214;      // current nano
 constexpr int kStatMaxNano = 221;
 constexpr int kStatSide = 33;
 constexpr int kStatLevel = 54;
+constexpr int kStatProfession = 60; // 1 soldier .. 12 meta-physicist, 14 keeper, 15 shade
 constexpr int kStatPetMaster = 196;
 constexpr int kStatOwnerInstance = 433;
 constexpr int kStatNpcFamily = 455;
@@ -77,8 +78,9 @@ bool ClientPet(int index, game::Identity* out);
 // update), for anyone's pets; the server may leave it out (nameplates' Classify). 0: nobody's, or not given.
 uint32_t PetOwner(const game::Identity& id);
 
-// Whether a character (its instance) is in your team, or anywhere in your raid (N3Msg_GetTeamMemberList); its name, too.
-bool InMyTeam(uint32_t instance, std::string* name);
+// Whether a character (its instance) is in your team, or anywhere in your raid (N3Msg_GetTeamMemberList); its name and its
+// profession, too.
+bool InMyTeam(uint32_t instance, std::string* name, int* profession);
 
 // GUI FontSystem_t::GetColor(ColorCode_e): the RGB the text renderer uses for a colour code.
 uint32_t ColorOf(int colorCode);

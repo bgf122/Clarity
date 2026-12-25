@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -104,6 +105,7 @@ struct Image {
     std::vector<uint32_t> argb;
 };
 std::vector<Image> g_icons;
+std::wstring g_iconDir;
 
 bool LoadPng(const std::wstring& path, Image* out)
 {
@@ -788,6 +790,175 @@ void DungeonScene(const std::wstring& path)
         wprintf(L"%ls\n", path.c_str());
 }
 
+// The damage meter's post as the game's info window shows its page: HTMLParser_c's tags it uses (br, center, font with
+// color and face=large, /font), in the game's Verdana, spaces as wide as they are, no wrapping. Under it the chat line.
+void DrawPost(Canvas& c, const std::wstring& line, int x0, int y0, int w)
+{
+    static prk::raster::Font text, large;
+    static const bool ok = text.Create(L"Verdana", -13, 400) && large.Create(L"Verdana", -16, 400);
+    // (the game's letters sit on whole pixels, each as wide as GDI makes it at that size)
+    static const auto measure = [](int px) {
+        std::vector<int> w(256, 7);
+        HDC dc = CreateCompatibleDC(nullptr);
+        HFONT font = CreateFontW(px, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS, 0, NONANTIALIASED_QUALITY, 0, L"verdana");
+        HGDIOBJ old = SelectObject(dc, font);
+        for (int i = 32; i < 256; ++i) {
+            const wchar_t ch = static_cast<wchar_t>(i);
+            SIZE size{};
+            if (GetTextExtentPoint32W(dc, &ch, 1, &size))
+                w[i] = size.cx;
+        }
+        SelectObject(dc, old);
+        DeleteObject(font);
+        DeleteDC(dc);
+        return w;
+    };
+    static const std::vector<int> textW = measure(13), largeW = measure(16);
+    auto widthOf = [&](const std::wstring& s, bool big) {
+        int w = 0;
+        for (wchar_t ch : s)
+            w += (big ? largeW : textW)[ch < 256 ? ch : L'x'];
+        return static_cast<float>(w);
+    };
+    const size_t from = line.find(L"text://"), to = line.find(L"\">");
+    if (!ok || from == std::wstring::npos || to == std::wstring::npos)
+        return;
+    const std::wstring page = line.substr(from + 7, to - from - 7);
+    struct Style { uint32_t rgb; bool large; };
+    struct Run { std::wstring s; Style style; const Image* icon = nullptr; };
+    std::vector<Style> styles{{0x66AA66, false}};
+    std::vector<Run> runs;
+    bool center = false;
+    int y = y0;
+    auto flush = [&](bool always) {
+        float width = 0.0f, height = text.Height();
+        for (const Run& r : runs) {
+            if (r.icon) {
+                width += r.icon->w;
+                height = std::max(height, static_cast<float>(r.icon->h));
+                continue;
+            }
+            width += widthOf(r.s, r.style.large);
+            if (r.s.find_first_not_of(L' ') != std::wstring::npos) // (spaces don't make a line higher)
+                height = std::max(height, (r.style.large ? large : text).Height());
+        }
+        float x = center ? x0 + (w - width) * 0.5f : static_cast<float>(x0);
+        for (const Run& r : runs) {
+            if (r.icon) {
+                DrawIcon(c, *r.icon, static_cast<int>(x), y, r.icon->w);
+                x += r.icon->w;
+                continue;
+            }
+            const auto& f = r.style.large ? large : text;
+            for (wchar_t ch : r.s) {
+                const float cw = widthOf(std::wstring(1, ch), r.style.large);
+                c.Mask(static_cast<int>(x), y + static_cast<int>(height - f.Height()) / 2, prk::raster::Rasterize(f, &ch, 1, 0, 0, static_cast<int>(cw) + 3, static_cast<int>(f.Height()) + 2), r.style.rgb, 1.0f);
+                x += cw;
+            }
+        }
+        if (always || !runs.empty())
+            y += static_cast<int>(std::ceil(height));
+        runs.clear();
+    };
+    for (size_t i = 0; i < page.size();) {
+        if (page[i] != L'<') {
+            const size_t e = std::min(page.find(L'<', i), page.size());
+            runs.push_back({page.substr(i, e - i), styles.back(), nullptr});
+            i = e;
+            continue;
+        }
+        const size_t e = page.find(L'>', i);
+        const std::wstring tag = page.substr(i + 1, e - i - 1);
+        i = e + 1;
+        if (tag == L"br") {
+            flush(true);
+        } else if (tag == L"center" || tag == L"/center") {
+            flush(false);
+            center = tag[0] != L'/';
+        } else if (tag.rfind(L"img src=tdb://id:", 0) == 0) {
+            // (the game's icon if it's been put in the icons folder by its name, else a square)
+            static std::map<std::wstring, Image> icons;
+            const std::wstring name = tag.substr(17);
+            auto it = icons.find(name);
+            if (it == icons.end()) {
+                Image im;
+                if (g_iconDir.empty() || !LoadPng(g_iconDir + L"\\" + name + L".png", &im))
+                    wprintf(L"no %ls.png in the icons folder\n", name.c_str());
+                it = icons.emplace(name, std::move(im)).first;
+            }
+            runs.push_back({L"", styles.back(), &it->second});
+        } else if (tag == L"i") {
+            styles.push_back({styles.back().rgb, true}); // (font 11, italic: 16 px as the large one; only used for spaces)
+        } else if (tag == L"/font" || tag == L"/i") {
+            if (styles.size() > 1)
+                styles.pop_back();
+        } else if (tag.rfind(L"font", 0) == 0) {
+            Style st = styles.back();
+            const size_t at = tag.find(L"color=");
+            const std::wstring v = at == std::wstring::npos ? L"" : tag.substr(at + 6, tag.find(L' ', at) - at - 6);
+            st.rgb = v == L"white" ? 0xFFFFFF : v == L"silver" ? 0xC0C0C0 : v[0] == L'#' ? std::wcstoul(v.c_str() + 1, nullptr, 16) : 0xFF00FF;
+            st.large = st.large || tag.find(L"face=large") != std::wstring::npos;
+            styles.push_back(st);
+        } else {
+            wprintf(L"the post has a tag the preview doesn't know: %ls\n", tag.c_str());
+        }
+    }
+    flush(false);
+}
+
+// A team of six, a raid of 24 and one player's.
+void PostScene(const std::wstring& path)
+{
+    namespace dm = prk::meter;
+    auto group = [](int people) {
+        const wchar_t* names[] = {L"Neonblade", L"Hexafix", L"Tradewind", L"Gearhart", L"Averylongname", L"Doc", L"Sarky", L"Virtuelle"};
+        const int professions[] = {1, 6, 7, 3, 9, 10, 15, 11};
+        dm::Data d;
+        uint32_t now = 1000;
+        for (int hit = 0; hit < 40; ++hit)
+            for (int p = 0; p < people; ++p) {
+                const int amount = static_cast<int>(18000 / (1.0 + p * 0.55)) + (p == people - 1 ? -900 : 0);
+                const wchar_t* source = hit % 4 == 1 ? L"Nanos" : hit % 7 == 3 ? L"Fast Attack" : L"Regular hits";
+                d.Add(dm::Hit{static_cast<uint64_t>(p + 1), dm::Who::Player, source, std::max(amount, 60), hit % 5 == 0, professions[p % 8]}, now += 6000 / people, [&] {
+                    return std::wstring(names[p % 8]) + (p >= 8 ? std::to_wstring(p) : L"");
+                }, [] { return std::wstring(); });
+            }
+        return d;
+    };
+    const dm::Data team = group(6), raid = group(24);
+    std::vector<std::wstring> lines;
+    for (const auto& post : {dm::PostLines(team.session, true, nullptr), dm::PostLines(team.session, true, &team.session.dealers.begin()->second),
+                             dm::PostLines(raid.session, true, nullptr)})
+        lines.insert(lines.end(), post.begin(), post.end());
+    // No line may be longer than the game lets through, however many people.
+    size_t longest = 0, most = 0, teamPages = 0;
+    for (int people : {1, 2, 3, 6, 7, 12, 24, 36}) {
+        const dm::Data d = group(people);
+        const auto post = dm::PostLines(d.session, true, nullptr);
+        for (const std::wstring& l : post)
+            longest = std::max(longest, l.size());
+        most = std::max(most, post.size());
+        if (people == 6)
+            teamPages = post.size();
+    }
+    wprintf(L"post, longest of all: %zu characters%ls; a team of six at most %zu pages, a raid of 36 %zu\n", longest, longest > dm::kPostMax ? L" - TOO LONG" : L"", teamPages, most);
+    constexpr int kW = 405, kH = 210, kPad = 14, kCols = 3;
+    const int count = static_cast<int>(lines.size());
+    Canvas c;
+    c.Reset(kCols * (kW + kPad) + kPad, (count + kCols - 1) / kCols * (kH + kPad) + kPad);
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, x % (kW + kPad) < kPad || y % (kH + kPad) < kPad ? 0x2A3A30 : 0x101619, 1.0f);
+    for (int i = 0; i < count; ++i) {
+        DrawPost(c, lines[i], kPad + i % kCols * (kW + kPad) + 10, kPad + i / kCols * (kH + kPad) + 8, kW - 20);
+        wprintf(L"post, %zu characters: ...%ls\n", lines[i].size(), lines[i].substr(lines[i].find(L"\">") + 2).c_str());
+    }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
 // The /clarity window's content: some features on, some off, the pointer over one.
 // The damage meter: a fight, a larger window with everyone, one dealer's sources, a list to scroll, and empty.
 void MeterScene(const std::wstring& path)
@@ -814,9 +985,39 @@ void MeterScene(const std::wstring& path)
         for (const auto& [what, total] : s.hits)
             for (int i = 0; i < 10; ++i)
                 d.Add(dm::Hit{key, s.who, what, total / 10, wcscmp(what, L"Regular hits") == 0 && i % 3 == 0}, now += 700,
-                      [&] { return std::wstring(s.name); });
+                      [&] { return std::wstring(s.name); }, [] { return std::wstring(L"Eradicator Deimos"); });
         ++key;
     }
+    // A session of several fights, the last one with two targets.
+    dm::Data many;
+    const wchar_t* monsters[] = {L"Rollerrat", L"Ancient Cyborg Commander", L"Minibull", L"Eradicator Deimos", L"Dust Brigade Notum Engineer", L"Tara", L"Leet"};
+    uint32_t at0 = 5000;
+    for (int f = 0; f < 7; ++f) {
+        const int hits = 4 + f * f * 9; // (a second apart: the fight lasts hits - 1 seconds)
+        for (int i = 0; i < hits; ++i, at0 += 1000)
+            many.Add(dm::Hit{static_cast<uint64_t>(i % 3 + 1), i % 3 == 1 ? dm::Who::You : dm::Who::Player, L"Regular hits", 900 + f * 700 + i % 3 * 150, false, 0,
+                             static_cast<uint64_t>(f == 6 && i % 4 == 0 ? 99 : f + 1), 21 * 60 + 5 + f * 9},
+                     at0, [&] { return std::wstring(samples[static_cast<size_t>(i % 3)].name); },
+                     [&] { return std::wstring(f == 6 && i % 4 == 0 ? L"Rollerrat" : monsters[f]); });
+        at0 += dm::kIdleMs + 1; // (from the last hit, a second more: the next one starts a fight)
+    }
+    const auto fights = many.Fights();
+    bool right = fights.size() == 7 && fights[0]->Against() == L"Leet" && many.Fight(1) && many.Fight(1)->Against() == L"Rollerrat" && !many.Fight(8);
+    long long sum = 0;
+    uint32_t time = 0;
+    for (size_t i = 0; i < fights.size(); ++i) {
+        const int f = 6 - static_cast<int>(i);
+        right = right && fights[i]->id == static_cast<unsigned>(f + 1) && fights[i]->ms == static_cast<uint32_t>(3 + f * f * 9) * 1000 && fights[i]->clock == 21 * 60 + 5 + f * 9;
+        sum += fights[i]->total, time += fights[i]->ms;
+    }
+    right = right && sum == many.session.total && time == many.session.ms;
+    dm::Data full = many;
+    for (int i = 0; i < 150; ++i)
+        full.Add(dm::Hit{1, dm::Who::You, L"Nanos", 10}, at0 += dm::kIdleMs + 1, [] { return std::wstring(L"x"); }, [] { return std::wstring(L"y"); });
+    right = right && full.Fights().size() == dm::kPastMax + 1 && !full.Fight(1) && full.Fights()[0]->id == 157;
+    full.Reset();
+    right = right && full.Fights().empty();
+    wprintf(L"meter history: %ls\n", right ? L"right" : L"WRONG");
     struct Shot {
         dm::Data data;
         dp::View view;
@@ -826,19 +1027,27 @@ void MeterScene(const std::wstring& path)
     scrolled.first = 2;
     scrolled.post = true;
     scrolled.channels = 7;
-    const Shot shots[5] = {{d, {}, dp::kMinW, dp::kMinRows, 1},
-                           {d, {true}, 420, 9, dp::kReset},
-                           {d, {false, true, 2, 0, true, 5}, dp::kMinW, 6, dp::kPostIn},
+    dp::View list, opened;
+    list.tab = opened.tab = dp::Tab::History;
+    opened.fight = 4;
+    const Shot shots[8] = {{d, {}, dp::kMinW, dp::kMinRows, 1},
+                           {d, {dp::Tab::Session}, 420, 9, dp::kReset},
+                           {d, {dp::Tab::Fight, 0, true, 2, 0, true, 5}, dp::kMinW, 6, dp::kPostIn},
                            {d, scrolled, dp::kMinW, dp::kMinRows, dp::kPostIn + 1},
-                           {{}, {}, dp::kMinW, dp::kMinRows, dp::kNone}};
+                           {{}, {}, dp::kMinW, dp::kMinRows, dp::kNone},
+                           {many, list, dp::kMinW, dp::kMinRows, 1},
+                           {many, opened, dp::kMinW, dp::kMinRows, dp::kBack},
+                           {many, list, 420, 8, dp::kNone}};
     const int pad = 16;
     Canvas c;
-    c.Reset(pad * 4 + dp::kMinW * 2 + 420, pad * 3 + dp::Height(6) + dp::Height(9));
+    c.Reset(pad * 4 + dp::kMinW * 2 + 420, pad * 4 + dp::Height(6) + dp::Height(9) + dp::Height(8));
     for (int y = 0; y < c.h; ++y)
         for (int x = 0; x < c.w; ++x)
             c.Blend(x, y, 0x2A3A30, 1.0f);
-    const POINT at[5] = {{pad, pad}, {pad * 3 + dp::kMinW * 2, pad}, {pad * 2 + dp::kMinW, pad}, {pad, pad * 2 + dp::Height(6)}, {pad * 2 + dp::kMinW, pad * 2 + dp::Height(6)}};
-    for (int i = 0; i < 5; ++i) {
+    const int third = pad * 3 + dp::Height(6) + dp::Height(9);
+    const POINT at[8] = {{pad, pad}, {pad * 3 + dp::kMinW * 2, pad}, {pad * 2 + dp::kMinW, pad}, {pad, pad * 2 + dp::Height(6)}, {pad * 2 + dp::kMinW, pad * 2 + dp::Height(6)},
+                         {pad, third}, {pad * 2 + dp::kMinW, third}, {pad * 3 + dp::kMinW * 2, third}};
+    for (int i = 0; i < 8; ++i) {
         Canvas m;
         m.Reset(shots[i].w, dp::Height(shots[i].rows));
         dp::Paint(m, shots[i].data, shots[i].view, shots[i].hover);
@@ -944,7 +1153,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring dir = argv[1];
     CreateDirectoryW(dir.c_str(), nullptr);
     if (argc >= 3)
-        LoadIcons(argv[2]);
+        LoadIcons(g_iconDir = argv[2]);
     MarkerScene(dir + L"\\missionmap_markers.png");
     MissionListScene(dir + L"\\missionmap_list.png", 200);
     MissionListScene(dir + L"\\missionmap_list_wide.png", 260);
@@ -954,6 +1163,7 @@ int wmain(int argc, wchar_t** argv)
     MenuScene(dir + L"\\clarity_menu.png");
     DungeonScene(dir + L"\\minimap_dungeon.png");
     MeterScene(dir + L"\\damage_meter.png");
+    PostScene(dir + L"\\damage_meter_post.png");
     TeamLootScene(dir + L"\\teamloot.png");
     Scene(dir + L"\\actionbars.png", 1.0f, false);
     Scene(dir + L"\\actionbars_hide_empty.png", 1.0f, true);

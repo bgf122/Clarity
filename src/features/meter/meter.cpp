@@ -18,7 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <random>
+#include <deque>
 #include <set>
 #include <string>
 #include <utility>
@@ -124,6 +124,8 @@ void Paint()
     const gui::Point size = gui::ViewSize(m.content); // (the size the player gave the window)
     const int w = std::clamp(static_cast<int>(size.x / m.k + 0.5f), dp::kMinW, dp::kMaxW);
     const int h = std::clamp(static_cast<int>(size.y / m.k + 0.5f), dp::Height(dp::kMinRows), dp::Height(dp::kMaxRows));
+    if (g_view.fight && !g_data.Fight(g_view.fight))
+        g_view.fight = 0, g_view.detail = false; // (a reset, or too long ago)
     if (g_view.detail && dp::Count(g_data, g_view) == 0)
         g_view.detail = false; // (a new fight without them, or a reset)
     g_view.first = std::clamp(g_view.first, 0, std::max(0, dp::Count(g_data, g_view) - dp::RowsIn(h)));
@@ -132,7 +134,7 @@ void Paint()
     for (int i = 0; g_view.post && i < dp::kChannels; ++i)
         g_view.channels |= chat::CanSay(kChannels[i]) ? 1u << i : 0u;
     const std::string state = std::to_string(w) + "x" + std::to_string(h) + "," + std::to_string(g_data.version) + "," + std::to_string(m.hover) + "," +
-                              std::to_string(g_view.session) + std::to_string(g_view.detail) + "," + std::to_string(g_view.key) + "," +
+                              std::to_string(static_cast<int>(g_view.tab)) + std::to_string(g_view.detail) + "," + std::to_string(g_view.fight) + "," + std::to_string(g_view.key) + "," +
                               std::to_string(g_view.first) + "," + std::to_string(g_view.post) + std::to_string(g_view.channels);
     if (state == m.surf.drawn || !gui::AttachPainted(m.surf, m.content, w, h, m.k))
         return;
@@ -192,24 +194,41 @@ int HitUnder(int mx, int my, bool* over)
                      dp::Count(g_data, g_view));
 }
 
+// The pages of a post still to be said, one each kPageEveryMs (the server minds many lines at once).
+std::deque<std::string> g_post;
+chat::Channel g_postIn = chat::Channel::Vicinity;
+DWORD g_postAt = 0;
+constexpr DWORD kPageEveryMs = 700;
+
+void SayNext()
+{
+    if (g_post.empty())
+        return;
+    if (chat::SayIn(g_postIn, g_post.front().c_str()))
+        g_post.pop_front();
+    else
+        g_post.clear();
+    g_postAt = GetTickCount();
+}
+
 // What the window shows, said in a channel.
 void Post(chat::Channel channel)
 {
-    const Segment& seg = g_view.session ? g_data.session : g_data.fight;
+    const Segment* seg = dp::Shown(g_data, g_view);
+    if (!seg)
+        return;
     const Dealer* who = nullptr;
     if (g_view.detail) {
-        auto it = seg.dealers.find(g_view.key);
-        if (it == seg.dealers.end())
+        auto it = seg->dealers.find(g_view.key);
+        if (it == seg->dealers.end())
             return;
         who = &it->second;
     }
-    // A joke and a maker at random, never the last ones again.
-    static std::mt19937 random{std::random_device{}()};
-    static int liner = static_cast<int>(random() % kLinerCount), sponsor = static_cast<int>(random() % kSponsorCount);
-    auto next = [](int last, int count) { return (last + 1 + static_cast<int>(random() % (count - 1))) % count; };
-    liner = next(liner, kLinerCount);
-    sponsor = next(sponsor, kSponsorCount);
-    chat::SayIn(channel, Narrow(PostLine(seg, g_view.session, who, liner, sponsor)).c_str());
+    g_post.clear();
+    for (const std::wstring& line : PostLines(*seg, g_view.tab == dp::Tab::Session, who))
+        g_post.push_back(Narrow(line));
+    g_postIn = channel;
+    SayNext();
 }
 
 void Click(int hit)
@@ -230,15 +249,18 @@ void Click(int hit)
         break;
     case dp::kTabFight:
     case dp::kTabSession:
-        g_view.session = hit == dp::kTabSession;
+    case dp::kTabHistory:
+        g_view.tab = hit == dp::kTabFight ? dp::Tab::Fight : hit == dp::kTabSession ? dp::Tab::Session : dp::Tab::History;
+        g_view.fight = 0;
         g_view.first = 0;
         break;
     case dp::kReset:
         g_data.Reset();
         g_view.first = 0;
         break;
-    case dp::kBack:
-        g_view.detail = false;
+    case dp::kBack: // (from a player to the fight, from that to the list)
+        if (!std::exchange(g_view.detail, false))
+            g_view.fight = 0;
         g_view.first = 0;
         break;
     default: {
@@ -246,7 +268,16 @@ void Click(int hit)
             return;
         // The order the window shows: the numbers may have moved on since it was painted.
         Paint();
-        const std::vector<const Dealer*> ranked = (g_view.session ? g_data.session : g_data.fight).Ranked();
+        const Segment* seg = dp::Shown(g_data, g_view);
+        if (!seg) { // the list of fights
+            const std::vector<const Segment*> fights = g_data.Fights();
+            if (hit < 0 || hit >= static_cast<int>(fights.size()))
+                return;
+            g_view.fight = fights[static_cast<size_t>(hit)]->id;
+            g_view.first = 0;
+            break;
+        }
+        const std::vector<const Dealer*> ranked = seg->Ranked();
         if (hit < 0 || hit >= static_cast<int>(ranked.size()))
             return;
         g_view.key = ranked[static_cast<size_t>(hit)]->key;
@@ -293,6 +324,8 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
     case WM_TIMER:
         if (wp != kTimerId)
             return false;
+        if (!g_post.empty() && gui::InGame() && GetTickCount() - g_postAt >= kPageEveryMs)
+            SayNext();
         // New numbers twice a second at most; a new size at once.
         if (Alive() && gui::InGame() && (g_win.version == g_data.version || GetTickCount() - g_win.paintedAt >= kPaintEveryMs))
             Paint();
@@ -353,6 +386,7 @@ void OnCombat(int event, uint8_t* target, int amount, uint8_t* attacker, const c
     if (me != g_me) { // another character: its own numbers
         g_me = me;
         g_data.Reset();
+        g_post.clear();
     }
     hit.amount = amount;
     hit.critical = IsRegularHit(event) && hitType == kHitCritical;
@@ -373,11 +407,18 @@ void OnCombat(int event, uint8_t* target, int amount, uint8_t* attacker, const c
     if (id.instance == me) {
         hit.who = Who::You;
         name = n3::Name(id);
-    } else if (!n3::InMyTeam(id.instance, &name)) {
+        hit.profession = n3::GetSkill(id, n3::kStatProfession);
+    } else if (!n3::InMyTeam(id.instance, &name, &hit.profession)) {
         return;
     }
     hit.key = (static_cast<uint64_t>(id.type) << 32) | id.instance;
-    g_data.Add(hit, GetTickCount(), [&] { return Wide(name); });
+    game::Identity on{0, 0};
+    if (game::IdentityOf(target, &on))
+        hit.target = (static_cast<uint64_t>(on.type) << 32) | on.instance;
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    hit.clock = t.wHour * 60 + t.wMinute;
+    g_data.Add(hit, GetTickCount(), [&] { return Wide(name); }, [&] { return hit.target ? Wide(n3::Name(on)) : std::wstring(); });
 }
 
 bool Install()

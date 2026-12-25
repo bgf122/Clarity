@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <map>
 #include <utility>
 
@@ -16,10 +17,10 @@ constexpr uint32_t kPanel = 0x0E1318, kEdge = 0x2B3540, kTrack = 0x141B23, kHove
 constexpr uint32_t kText = 0xF0F2F4, kDim = 0x8A96A2, kOff = 0x5A6672, kOnTeal = 0xFFFFFF;
 constexpr uint32_t kYouRgb = 0x17766B, kPlayerRgb = 0x34506C;
 constexpr int kPad = 6, kHeadH = 28, kColsH = 17, kRowH = 21, kFootH = 24, kButtonH = 20;
-constexpr int kTabW = 62, kResetW = 48, kPostW = 42;
+constexpr int kTabW[] = {42, 56, 54}, kTabGap = 3, kResetW = 48, kPostW = 42;
 constexpr int kChannelW = 84, kChannelH = 21; // the Post button's list
 constexpr const wchar_t* kChannelNames[kChannels] = {L"Vicinity", L"Team", L"Raid"};
-constexpr int kScrollW = 4;
+constexpr int kScrollW = 4, kClockW = 33; // (kClockW: a fight's time of day)
 
 enum { kFontBold, kFontText, kFontSmall, kFontCount };
 raster::Font g_fonts[kFontCount];
@@ -75,8 +76,10 @@ void Fill(gfx::Canvas& c, int x0, int y0, int x1, int y1, uint32_t rgb)
 
 RECT TabRect(int i)
 {
-    const int x = kPad + i * (kTabW + 4);
-    return RECT{x, 5, x + kTabW, 5 + kButtonH};
+    int x = kPad;
+    for (int k = 0; k < i; ++k)
+        x += kTabW[k] + kTabGap;
+    return RECT{x, 5, x + kTabW[i], 5 + kButtonH};
 }
 
 RECT ResetRect(int w)
@@ -89,15 +92,26 @@ RECT BackRect()
     return RECT{kPad, 5, kPad + 48, 5 + kButtonH};
 }
 
-RECT PostRect(int w, bool detail) // (Reset isn't there with one dealer's sources)
+// A page opened from a list: Back in place of the tabs, no Reset.
+bool Opened(const View& v)
 {
-    const int right = detail ? w - kPad : static_cast<int>(ResetRect(w).left) - 4;
+    return v.detail || (v.tab == Tab::History && v.fight);
+}
+
+bool FightList(const View& v)
+{
+    return v.tab == Tab::History && !v.fight;
+}
+
+RECT PostRect(int w, bool opened)
+{
+    const int right = opened ? w - kPad : static_cast<int>(ResetRect(w).left) - 4;
     return RECT{right - kPostW, 5, right, 5 + kButtonH};
 }
 
-RECT ChannelRect(int w, bool detail, int i)
+RECT ChannelRect(int w, bool opened, int i)
 {
-    const RECT post = PostRect(w, detail);
+    const RECT post = PostRect(w, opened);
     const int y = post.bottom + 3 + i * kChannelH;
     return RECT{post.right - kChannelW, y, post.right, y + kChannelH};
 }
@@ -116,9 +130,11 @@ uint32_t RgbOf(Who who)
 
 const Dealer* DealerOf(const Data& d, const View& v)
 {
-    const Segment& seg = v.session ? d.session : d.fight;
-    auto it = seg.dealers.find(v.key);
-    return it != seg.dealers.end() ? &it->second : nullptr;
+    const Segment* seg = Shown(d, v);
+    if (!seg)
+        return nullptr;
+    auto it = seg->dealers.find(v.key);
+    return it != seg->dealers.end() ? &it->second : nullptr;
 }
 
 // A list's line: a bar as long as its share of the longest, the name and three numbers in columns.
@@ -126,7 +142,14 @@ struct Line {
     std::wstring name, a, b, c;
     float part = 0.0f; // 0..1
     uint32_t rgb = kPlayerRgb;
+    std::wstring before; // small, before the name
 };
+
+std::wstring Clock(int minutes)
+{
+    const int m = minutes % 60;
+    return std::to_wstring(minutes / 60) + (m < 10 ? L":0" : L":") + std::to_wstring(m);
+}
 
 std::wstring Percent(long long part, long long all)
 {
@@ -155,10 +178,19 @@ int RowsIn(int h)
     return std::max(0, (h - Height(0)) / kRowH);
 }
 
+const Segment* Shown(const Data& d, const View& v)
+{
+    return v.tab == Tab::Fight ? &d.fight : v.tab == Tab::Session ? &d.session : v.fight ? d.Fight(v.fight) : nullptr;
+}
+
 int Count(const Data& d, const View& v)
 {
-    if (!v.detail)
-        return static_cast<int>((v.session ? d.session : d.fight).dealers.size());
+    if (FightList(v))
+        return static_cast<int>(d.Fights().size());
+    if (!v.detail) {
+        const Segment* seg = Shown(d, v);
+        return seg ? static_cast<int>(seg->dealers.size()) : 0;
+    }
     const Dealer* who = DealerOf(d, v);
     return who ? static_cast<int>(who->sources.size()) : 0;
 }
@@ -166,22 +198,24 @@ int Count(const Data& d, const View& v)
 int HitAt(int x, int y, int w, int h, const View& v, int count)
 {
     auto in = [&](const RECT& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
-    const bool post = count > 0 && in(PostRect(w, v.detail));
+    const bool opened = Opened(v), post = count > 0 && !FightList(v) && in(PostRect(w, opened));
     if (v.post) {
         for (int i = 0; i < kChannels; ++i)
-            if (in(ChannelRect(w, v.detail, i)) && (v.channels >> i & 1))
+            if (in(ChannelRect(w, opened, i)) && (v.channels >> i & 1))
                 return kPostIn + i;
         return post ? kPost : kNone;
     }
     if (post)
         return kPost;
-    if (v.detail) {
+    if (opened) {
         if (in(BackRect()))
             return kBack;
     } else if (in(TabRect(0))) {
         return kTabFight;
     } else if (in(TabRect(1))) {
         return kTabSession;
+    } else if (in(TabRect(2))) {
+        return kTabHistory;
     } else if (in(ResetRect(w))) {
         return kReset;
     }
@@ -198,32 +232,38 @@ void Paint(gfx::Canvas& c, const Data& d, const View& v, int hover)
     const int w = c.w, h = c.h;
     Fill(c, 0, 0, w, h, kEdge);
     Fill(c, 1, 1, w - 1, h - 1, kPanel);
-    const Segment& seg = v.session ? d.session : d.fight;
+    const bool fights = FightList(v), opened = Opened(v);
+    const Segment* shown = Shown(d, v);
+    const Segment& seg = shown ? *shown : d.session; // (under the fights: all of them together)
     const Dealer* who = v.detail ? DealerOf(d, v) : nullptr;
 
     // The top: which numbers, or whose.
-    if (v.detail) {
+    if (opened) {
         const RECT back = BackRect();
         Button(c, back, L"Back", false, hover == kBack);
-        Text(c, kFontBold, Fit(kFontBold, who ? who->name : L"", PostRect(w, true).left - back.right - 14), back.right + 8, w - kPad, 5, kButtonH, 0, kText);
+        Text(c, kFontBold, Fit(kFontBold, who ? who->name : v.detail ? L"" : Clock(seg.clock) + L" " + seg.Against(), PostRect(w, true).left - back.right - 14), back.right + 8, w - kPad, 5, kButtonH, 0, kText);
     } else {
-        Button(c, TabRect(0), L"Fight", !v.session, hover == kTabFight);
-        Button(c, TabRect(1), L"Session", v.session, hover == kTabSession);
+        Button(c, TabRect(0), L"Fight", v.tab == Tab::Fight, hover == kTabFight);
+        Button(c, TabRect(1), L"Session", v.tab == Tab::Session, hover == kTabSession);
+        Button(c, TabRect(2), L"History", v.tab == Tab::History, hover == kTabHistory);
         Button(c, ResetRect(w), L"Reset", false, hover == kReset);
     }
 
-    if (Count(d, v) > 0)
-        Button(c, PostRect(w, v.detail), L"Post", v.post, hover == kPost);
+    if (Count(d, v) > 0 && !fights)
+        Button(c, PostRect(w, opened), L"Post", v.post, hover == kPost);
 
     // The lines.
     std::vector<Line> lines;
-    if (v.detail) {
+    if (fights) { // (no bars: a longer one wouldn't say anything)
+        for (const Segment* f : d.Fights())
+            lines.push_back({f->Against(), Short(static_cast<double>(f->total)), Short(f->Dpm(f->total)), Duration(f->ms), 0.0f, kPlayerRgb, Clock(f->clock)});
+    } else if (v.detail) {
         if (who) {
             std::vector<std::pair<std::wstring, Source>> sources(who->sources.begin(), who->sources.end());
             std::stable_sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) { return a.second.total > b.second.total; });
             for (const auto& [name, s] : sources)
                 lines.push_back({name, Short(static_cast<double>(s.total)), Short(s.hits), s.crits ? Percent(s.crits, s.hits) : L"",
-                                 static_cast<float>(static_cast<double>(s.total) / std::max(1LL, sources.front().second.total)), RgbOf(who->who)});
+                                 static_cast<float>(static_cast<double>(s.total) / std::max(1LL, sources.front().second.total)), RgbOf(who->who), {}});
         }
     } else {
         const std::vector<const Dealer*> ranked = seg.Ranked();
@@ -231,36 +271,38 @@ void Paint(gfx::Canvas& c, const Data& d, const View& v, int hover)
             const Dealer& p = *ranked[i];
             lines.push_back({std::to_wstring(i + 1) + L". " + p.name, Short(static_cast<double>(p.total)), Short(seg.Dpm(p.total)),
                              Percent(p.total, seg.total), static_cast<float>(static_cast<double>(p.total) / std::max(1LL, ranked.front()->total)),
-                             RgbOf(p.who)});
+                             RgbOf(p.who), {}});
         }
     }
     const int rows = RowsIn(h), count = static_cast<int>(lines.size());
     const bool scroll = count > rows;
     const int right = w - kPad - (scroll ? kScrollW + 3 : 0);
-    const int xc = right - 6, xb = xc - 38, xa = xb - 50, nameEnd = xa - 52; // the columns' right edges
+    const int xc = right - 6, xb = xc - (fights ? 46 : 38), xa = xb - 50, nameEnd = xa - 52; // the columns' right edges
     Text(c, kFontSmall, L"Damage", 0, xa, kHeadH, kColsH, 1, kDim);
     Text(c, kFontSmall, v.detail ? L"Hits" : L"DPM", 0, xb, kHeadH, kColsH, 1, kDim);
-    Text(c, kFontSmall, v.detail ? L"Crit" : L"%", 0, xc, kHeadH, kColsH, 1, kDim);
+    Text(c, kFontSmall, fights ? L"Time" : v.detail ? L"Crit" : L"%", 0, xc, kHeadH, kColsH, 1, kDim);
     const int top = kHeadH + kColsH;
     for (int i = 0; i < rows && v.first + i < count; ++i) {
         const Line& l = lines[static_cast<size_t>(v.first + i)];
         const int y = top + i * kRowH, x1 = kPad + static_cast<int>(std::lround((right - kPad) * std::clamp(l.part, 0.0f, 1.0f)));
         const bool lit = !v.detail && hover == v.first + i;
         Fill(c, kPad, y, right, y + kRowH - 2, lit ? kHover : kTrack);
-        for (int yy = y; yy < y + kRowH - 2; ++yy) {
+        for (int yy = y; l.part > 0.0f && yy < y + kRowH - 2; ++yy) {
             const uint32_t rgb = gfx::Canvas::Mix(gfx::Canvas::Mix(l.rgb, 0xFFFFFF, lit ? 0.16f : 0.08f), gfx::Darker(l.rgb, 0.82f),
                                                   static_cast<float>(yy - y) / (kRowH - 3));
             for (int x = kPad; x < std::max(x1, kPad + 1); ++x)
                 c.Blend(x, yy, rgb, 1.0f);
         }
         const int th = kRowH - 2;
-        Text(c, kFontBold, Fit(kFontBold, l.name, nameEnd - kPad - 6), kPad + 6, nameEnd, y, th, 0, kText);
+        Text(c, kFontSmall, l.before, kPad + 6, nameEnd, y, th, 0, kDim);
+        const int nameX = kPad + 6 + (fights ? kClockW : 0);
+        Text(c, kFontBold, Fit(kFontBold, l.name, nameEnd - nameX), nameX, nameEnd, y, th, 0, kText);
         Text(c, kFontText, l.a, 0, xa, y, th, 1, kText);
         Text(c, kFontText, l.b, 0, xb, y, th, 1, kText);
         Text(c, kFontText, l.c, 0, xc, y, th, 1, kText);
     }
     if (count == 0)
-        Text(c, kFontText, L"No damage yet", 0, w, top, rows * kRowH, 2, kDim);
+        Text(c, kFontText, fights ? L"No fights yet" : L"No damage yet", 0, w, top, rows * kRowH, 2, kDim);
     if (scroll) {
         const int track = rows * kRowH - 2, bar = std::max(12, track * rows / count);
         const int y = top + (track - bar) * std::clamp(v.first, 0, count - rows) / (count - rows);
@@ -272,16 +314,17 @@ void Paint(gfx::Canvas& c, const Data& d, const View& v, int hover)
     const long long all = v.detail ? (who ? who->total : 0) : seg.total;
     const int fy = h - kFootH;
     Fill(c, kPad, fy + 1, w - kPad, fy + 2, kEdge);
-    Text(c, kFontText, (v.detail ? L"" : L"Total ") + Short(static_cast<double>(all)), kPad + 6, w, fy + 2, kFootH - 3, 0, kText);
+    const std::wstring left = fights ? std::to_wstring(count) + (count == 1 ? L" fight" : L" fights") : (v.detail ? L"" : L"Total ") + Short(static_cast<double>(all));
+    Text(c, kFontText, left, kPad + 6, w, fy + 2, kFootH - 3, 0, kText);
     Text(c, kFontText, Short(seg.Dpm(all)) + L" DPM", 0, w, fy + 2, kFootH - 3, 2, kText);
     Text(c, kFontText, Duration(seg.ms), 0, w - kPad - 6, fy + 2, kFootH - 3, 1, kDim);
 
     // The channels to post in, over the lines.
     if (v.post) {
-        const RECT first = ChannelRect(w, v.detail, 0), last = ChannelRect(w, v.detail, kChannels - 1);
+        const RECT first = ChannelRect(w, opened, 0), last = ChannelRect(w, opened, kChannels - 1);
         Fill(c, first.left - 1, first.top - 1, last.right + 1, last.bottom + 1, frame::kTealRgb);
         for (int i = 0; i < kChannels; ++i) {
-            const RECT r = ChannelRect(w, v.detail, i);
+            const RECT r = ChannelRect(w, opened, i);
             const bool there = v.channels >> i & 1, lit = there && hover == kPostIn + i;
             Fill(c, r.left, r.top, r.right, r.bottom, lit ? kYouRgb : kButton);
             Text(c, kFontText, kChannelNames[i], r.left + 8, r.right, r.top, kChannelH, 0, lit ? kOnTeal : there ? kText : kOff);

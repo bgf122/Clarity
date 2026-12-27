@@ -10,6 +10,7 @@
 // The view is laid out by a VLayoutNode: add its content with AddChild (the game's text fields, buttons, LayoutSpacers
 // Clarity paints with gui::AttachPainted). Game thread only.
 #include <cstdint>
+#include <string>
 
 namespace prk::dock {
 
@@ -18,17 +19,25 @@ bool Init(const char* who); // logs what's missing under `who`
 struct Window {
     void* view = nullptr;    // the DockableView_c, while it's there
     void* monitor = nullptr; // its ObjectMonitor_c (made once, kept)
+    const char* identity = nullptr;
+    std::string place; // the dock area it's in, as last saved
 };
 
 // Makes the view (not shown yet): add the content, then Open.
 void* MakeView(Window& w, const char* identity, const char* title);
-// Puts the view in its dock area (made, and placed in the middle, the first time) and watches it.
+// Puts the view in the dock area the player last had it in ([Windows] <identity> in the character's Clarity.ini, kept
+// up to date by Alive; as the game's own windows do with DockableViewDockName) - at first one named `dockName` (made,
+// and placed in the middle) - and watches it. The player can put windows together as tabs and pull them apart: the
+// dock area `dockName` may hold another window by now.
 bool Open(Window& w, const char* dockName);
+// Where the game's saved dock areas (a DockAreas folder) have a view, for one with no place of its own saved yet:
+// `dockName`, another area that lists it, or "" (a new one) when `dockName` holds only other windows.
+std::string PlaceIn(const std::wstring& folder, const std::string& identity, const std::string& dockName);
 // The view is still there (false, and forgotten, once the game deleted it with its window).
 bool Alive(Window& w);
 void* GameWindow(Window& w); // the window it's in (null if none)
 void Front(Window& w);       // shown and in front
-void Close(Window& w);       // as its close button (the game deletes it)
+void Close(Window& w);       // only it: windows in tabs beside it stay
 
 // A window left open is open again the next time that character is in: [section] Shown in the character's Clarity.ini,
 // written when it's opened or closed by the player (its command, its key, its X), not when the game takes every window

@@ -23,7 +23,6 @@ struct Room {
     Pos origin;           // tile (0, 0)'s middle
     Pos stepI, stepJ;     // to the next tile across / down (quarter turns only)
     std::vector<uint8_t> tiles; // w x h, 1 = floor
-    std::vector<uint8_t> shut;  // w x h or empty: walls between two tiles with floor, 1 = to the next one across, 2 = down
 };
 
 struct Door {

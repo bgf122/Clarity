@@ -686,8 +686,7 @@ void LootScene(const std::wstring& path)
 }
 
 // A made-up mission on the minimap, its rooms walled: the floor you came in on (down is onward, back is out), then the
-// last one (no lift further down: the boss's is onward, back is up), as lines over the world. Some of two rooms is rock:
-// their outline goes round it, dimmer (the colours and widths of minimap.cpp).
+// last one (no lift further down: the boss's is onward, back is up), as lines over the world. (The colours and widths of minimap.cpp).
 void DungeonScene(const std::wstring& path)
 {
     namespace mr = prk::minimap::rooms;
@@ -719,18 +718,7 @@ void DungeonScene(const std::wstring& path)
         room(8, 24, 28, {"#######", "#######", "##.....", "##....."}),
     };
     const std::vector<mr::Door> doors = {{{15, 4}, 0}, {{33, 4}, 0}, {{8, 19}, 0}, {{28, 19}, 0}, {{0, 11}, 0}, {{40, 25}, 0}, {{15, 28}, 0}, {{27, 28}, 0}};
-    mr::Plan edges, plan; // (the rooms' own outlines; the walls round where one can walk)
-    edges.Build(list, doors);
-    auto rock = [&](size_t k, int i0, int j0, int i1, int j1) {
-        for (int j = j0; j <= j1; ++j)
-            for (int i = i0; i <= i1; ++i)
-                list[k].tiles[static_cast<size_t>(j) * list[k].w + i] = 0;
-    };
-    rock(3, 0, 0, 2, 1);
-    rock(3, 6, 4, 9, 4);
-    rock(8, 0, 2, 1, 3);
-    rock(5, 0, 0, 0, 5);
-    rock(4, 5, 0, 5, 1);
+    mr::Plan plan;
     plan.Build(list, doors);
     mr::Trip trip;
     trip.entered = true;
@@ -750,15 +738,13 @@ void DungeonScene(const std::wstring& path)
         const float cx = side * 0.5f, cy = side * 0.5f;
         auto X = [&](mr::Pos p) { return cx + (p.x - mid.x) * ppm; };
         auto Y = [&](mr::Pos p) { return cy - (p.z - mid.z) * ppm; };
-        auto lines = [&](const mr::Plan& p, float width, uint32_t rgb) {
+        auto lines = [&](float width, uint32_t rgb) {
             for (size_t k = 0; k < list.size(); ++k)
-                for (const mr::Wall& w : p.Walls(k))
+                for (const mr::Wall& w : plan.Walls(k))
                     m.Line(X(w.a), Y(w.a), X(w.b), Y(w.b), width, rgb, 1.0f);
         };
-        lines(edges, 3.5f, 0x0C0E10);
-        lines(plan, 3.5f, 0x0C0E10);
-        lines(edges, 1.5f, 0x8A949C);
-        lines(plan, 1.5f, 0xD6DDE2);
+        lines(3.5f, 0x0C0E10);
+        lines(1.5f, 0xD6DDE2);
         trip.entryFloor = n ? -1 : 0; // (the second picture is another floor)
         std::vector<mr::Pos> goals[2];
         mr::GoalsOn(trip, floors[n], 0, &goals[0], &goals[1]);

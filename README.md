@@ -7,6 +7,7 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
   - Large, outlined damage and heal numbers that stay the same size on screen at any distance.
   - Crits pop and shake, and glancing hits are drawn smaller. Special attack, perk and taunt names ("Fling Shot!") are small, about the game's own size.
   - Heals in green, nano in blue; "Miss" when your attack misses and "Evade" when an attack on you misses.
+  - "Resisted" and "Countered" over your target when it resists or counters your nano, and "Countered" over you when you counter one.
   - Things the game only puts in chat get numbers too: nano you gain, heals and nano you give, health and nano drains.
   - Numbers on you are signed: -damage taken, +heals and gains.
   - Several hits on one target start side by side and rise straight up from where they happened.
@@ -39,7 +40,7 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
   The pictures are drawn by Clarity's own code; the names and values in them are examples.
 
 - **Minimap** (off by default: Alt+M, or Options > Clarity > Minimap): the rooms around you as lines over the world, without a frame, a floor or a background. Only indoors; the game's own map and compass stay as they are.
-  - The outline of every room on your floor, been in or not, open at the doors. Parts you can't get to, such as the inside of rock, are outlined dimmer.
+  - The outline of every room on your floor, been in or not, open at the doors.
   - The same markers and arrows as on the game's local map, and a gold pointer at the edge towards your mission.
   - In missions with several floors, badges for the lifts (up, down, boss) and the way out, and the shortest way as dashed lines: teal onward (the lift going the way the first floor's does, or the boss's), amber back (the other lift, or out).
   - **+ / −** zoom from 75% to 150%; they show while the mouse is over the map.

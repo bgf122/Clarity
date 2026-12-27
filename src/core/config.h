@@ -64,6 +64,7 @@ struct FctConfig {
     bool drainHeals = true;      // show health drains as heals on yourself
     uint32_t missRgb = 0xC0C0C0;  // "Miss" over the target when your attack misses ([CombatLog] ShowYourMisses)
     uint32_t evadeRgb = 0x9FD4FF; // "Evade" over you when an attack on you misses ([CombatLog] ShowOtherMisses)
+    uint32_t resistRgb = 0xC8A8FF; // "Resisted" / "Countered" over the target of your nano ([CombatLog] ShowMeCastNano)
     uint32_t nanoRgb = 0x4FA8FF;  // nano points you gain or drain ([CombatLog] ShowMeGotNano)
     float stackWindowSec = 0.6f; // texts on the same target within this window stack upwards
     float jitterPx = 6.0f;

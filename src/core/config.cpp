@@ -71,6 +71,9 @@ const char kDefaultIni[] =
     "; off with ShowYourMisses / ShowOtherMisses in [CombatLog]\n"
     "MissColor=C0C0C0\n"
     "EvadeColor=9FD4FF\n"
+    "; Colour of \"Resisted\" / \"Countered\" over the target of your nano; turn them off with ShowMeCastNano\n"
+    "; in [CombatLog] (\"Countered\" over you, when you countered someone's nano, has EvadeColor)\n"
+    "ResistColor=C8A8FF\n"
     "; Colour of nano points you gain or drain (ShowMeGotNano in [CombatLog])\n"
     "NanoColor=4FA8FF\n"
     "; Crit effects: pop-in start scale, white flash duration (s), sideways shake (px); 0 = off\n"
@@ -526,6 +529,7 @@ void LoadConfig()
     c.outlineAlpha = ReadFloat(s, L"OutlineAlpha", d.outlineAlpha);
     c.missRgb = static_cast<uint32_t>(ReadRgb(s, L"MissColor", d.missRgb));
     c.evadeRgb = static_cast<uint32_t>(ReadRgb(s, L"EvadeColor", d.evadeRgb));
+    c.resistRgb = static_cast<uint32_t>(ReadRgb(s, L"ResistColor", d.resistRgb));
     c.nanoRgb = static_cast<uint32_t>(ReadRgb(s, L"NanoColor", d.nanoRgb));
     c.shadowPx = ReadFloat(s, L"ShadowPx", d.shadowPx);
     c.critScale = ReadFloat(s, L"CritScale", d.critScale);

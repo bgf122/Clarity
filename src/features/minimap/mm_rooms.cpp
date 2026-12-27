@@ -78,8 +78,7 @@ void Plan::Build(std::vector<Room> rooms, const std::vector<Door>& doors)
             for (int i = 0; i < r.w; ++i)
                 for (int s = 0; s < 4; ++s)
                     edge[(static_cast<size_t>(j) * r.w + i) * 4 + s] =
-                        Tile(r, i, j) && (!Tile(r, i + kDi[s], j + kDj[s]) || // (a wall between two tiles: once)
-                                          (s % 2 && !r.shut.empty() && (r.shut[static_cast<size_t>(j) * r.w + i] & (s == 1 ? 1 : 2))));
+                        Tile(r, i, j) && !Tile(r, i + kDi[s], j + kDj[s]);
         const std::vector<uint8_t> all = edge; // (both rooms list a door: the second time finds the same opening)
         for (const auto& [di, dj] : mine) {
             bool opened = false;

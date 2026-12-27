@@ -38,6 +38,12 @@
 // Client VA 0x1005D0D8.
 #define SIG_CHAR_ACTION "Gamecode.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 81 EC 90 04 00 00 53 56 57 8B D9 68 ?? ?? ?? ?? 8D 4D B4 FF 15 ?? ?? ?? ??"
 
+// Gamecode.dll: void __thiscall (int chatGroup, const char* text, int style) (ret 0xC): sends a finished line to
+// the chat (GlobalSignals_c +0x17C). Everything the client prints itself goes through it, the texts the server
+// names by text.mdb category and id (FeedbackIIR_t, FormatFeedbackIIR_t: "Target resisted.") too.
+// Client VA 0x10012B05.
+#define SIG_CHAT_LINE "Gamecode.dll", "B8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 EC 28 53 56 FF 15 ?? ?? ?? ?? FF 75 0C 33 DB 8D 4D CC 8B F0 C7 45 E0 0F 00 00 00 89 5D DC 88 5D CC E8 ?? ?? ?? ?? 8D 86 7C 01 00 00"
+
 // GUI.dll: nametag Indicator builder, void __thiscall (Indicator* ecx), no args. Renders the
 // name/org text into a SpriteInfo_t and makes the VisualSprite_t at Indicator+0x18.
 // Client VA 0x10024E14.

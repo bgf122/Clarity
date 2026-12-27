@@ -32,18 +32,6 @@ std::vector<Thing> Things();
 // A room's name in the library it's from ("" if it has none).
 std::string RoomName(int room);
 
-// How many rooms the dungeon has (0: not in one).
-int RoomCount();
-
-// The corners of a room's floor tiles, world coordinates, with the floor's height there.
-std::vector<game::Vec3> FloorCorners(int room);
-
-// The collision mesh of the room in the library it's from: three points a triangle, in the library's own coordinates
-// (ToMesh turns a world position into them). It has the room's walls, pillars, stairs and furniture, not its flat floor.
-// Reads it from the game's database unless the game has it loaded: up to ~20 ms. Empty: it has none.
-std::vector<game::Vec3> Mesh(int room);
-bool ToMesh(int room, const game::Vec3& world, game::Vec3* out);
-
 // The rooms and their doors into Clarity.log (to see how a dungeon is put together).
 void LogRooms();
 

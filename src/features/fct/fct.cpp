@@ -30,7 +30,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace prk::fct {
@@ -134,6 +136,9 @@ CharActionFn g_origCharAction = nullptr;
 
 constexpr int kActionDrain = 0xD0;
 constexpr int kActionNanoPool = 0x8C; // "Feedback_IncreasedNanoPool": p28[1] = nano points (client 0x1005DC96)
+constexpr int kActionNanoDone = 0x6B;    // a running nano finished: p28[1] = the nano
+constexpr int kActionNanoStopped = 0x66; // a running nano was interrupted (both take it off the character's list, client 0x1004F504)
+constexpr int kActionNanoRemoved = 0x6C;
 constexpr int kStatHealth = 0x1B;
 constexpr uint32_t kTypeCharacter = 50000; // Identity type of characters (n3Dynel_t +0x14)
 constexpr int kDynelIsClientChar = 0x140;  // n3Dynel_t: set for the client's own character
@@ -167,6 +172,8 @@ constexpr int kEventYouHealed = 0x41;   // "Feedback_YouHealed": target = who yo
 constexpr int kEventYouGaveNano = 0x43; // "Feedback_PlayerIncreasedNano": target = who got it, amount = nano
 constexpr uint32_t kGroupYouGaveHealth = 0x42000014;
 constexpr uint32_t kGroupYouGaveNano = 0x42000017;
+constexpr uint32_t kGroupMeCastNano = 0x42000018;
+constexpr int kEventCasting = 0x47;     // "Feedback_ExecutingNanoProgram": you started a nano (N3Msg_CastNanoSpell), target = you
 constexpr int kColorMiss = 0;       // the game colour index passed along; our own colour replaces it
 constexpr int kStatCurrentNano = 214;
 int32_t g_nextRgb = -1;            // colour for the next CreateFloatingText we make, see Pending::rgb
@@ -782,6 +789,61 @@ void ShowNanoGain(int amount)
     }
 }
 
+// Nano someone gives you comes as two messages in a row: "You increased your nanopool with N points" (0x8C), then "You
+// got nano from X for N points" (0x44). The first is shown (your own nanos and items send only that); this is it, until
+// its second has come.
+int g_poolGain = 0;
+DWORD g_poolGainAt = 0;
+constexpr DWORD kPoolPairMs = 1000;
+
+// Whom your nano that is running (or just ran) was started on: the messages about it don't say.
+struct Cast {
+    game::Identity target;
+    bool running = false;
+    DWORD at = 0; // when it started, or ended
+};
+Cast g_cast;
+constexpr DWORD kCastLongestMs = 30000; // one whose end we never heard of
+constexpr DWORD kCastAfterMs = 700;     // the result comes with the end of the cast, in either order
+
+void NoteCastStart()
+{
+    g_cast = {};
+    game::Identity id;
+    if (!n3::SelectedTarget(&id))
+        return;
+    g_cast.target = id;
+    g_cast.running = true;
+    g_cast.at = GetTickCount();
+}
+
+void NoteCastEnd()
+{
+    if (g_cast.running) {
+        g_cast.running = false;
+        g_cast.at = GetTickCount();
+    }
+}
+
+// The character a nano of yours was resisted or countered by: the cast's target; else (perks and specials have
+// nanos of their own) whom you fight, or have selected. Null if none, or if it's you.
+void* NanoTargetDynel()
+{
+    void* me = MyDynel();
+    const auto dynelOf = [me](const game::Identity& id) -> void* {
+        void* dynel = id.type == kTypeCharacter ? game::DynelById(id) : nullptr;
+        return dynel == me ? nullptr : dynel;
+    };
+    if (g_cast.at && GetTickCount() - g_cast.at < (g_cast.running ? kCastLongestMs : kCastAfterMs))
+        if (void* dynel = dynelOf(g_cast.target))
+            return dynel;
+    game::Identity id;
+    if (n3::FightTarget(&id))
+        if (void* dynel = dynelOf(id))
+            return dynel;
+    return n3::SelectedTarget(&id) ? dynelOf(id) : nullptr;
+}
+
 // The combat function's cases that make no floating text of their own:
 //  - misses: "Miss" over the target when your attack misses (chat group "Your misses") and
 //    "Evade" over you when an attack on you misses ("Other misses");
@@ -810,6 +872,8 @@ void __fastcall Hook_Combat(void* self, void* /*edx*/, int event, uint8_t* targe
         Log("[fct] combat event 0x%X amount=%d target=%p%s attacker=%p%s special=%d dmgType=%d hit=%d",
             event, amount, target, targetMe ? "(me)" : "", attacker, attackerMe ? "(me)" : "", special, damageType, hitType);
     }
+    if (event == kEventCasting && target && Field<uint8_t>(target, kDynelIsClientChar))
+        NoteCastStart();
     if (!cfg.enable || !amount || !target)
         return; // (with no amount the game itself shows nothing, not even the chat line)
     // 0x43 / 0x44 come from the character-action handler with its character (whose action it is) as
@@ -817,7 +881,8 @@ void __fastcall Hook_Combat(void* self, void* /*edx*/, int event, uint8_t* targe
     if ((event == kEventGotNano || event == kEventYouGaveNano) && !(attacker && Field<uint8_t>(attacker, kDynelIsClientChar)))
         return;
     if (event == kEventGotNano) {
-        ShowNanoGain(amount);
+        if (amount != std::exchange(g_poolGain, 0) || GetTickCount() - g_poolGainAt > kPoolPairMs)
+            ShowNanoGain(amount);
         return;
     }
     if (event == kEventYouHealed || event == kEventYouGaveNano) {
@@ -853,6 +918,55 @@ void __fastcall Hook_Combat(void* self, void* /*edx*/, int event, uint8_t* targe
         CreateOwnText(target, text, kColorMiss, rgb);
 }
 
+// Nanos resisted and countered: the server sends only a text (text.mdb category and id) for the chat, so it's told
+// by the text. There is none for a nano you resisted.
+enum class NanoResult { None, Resisted, TargetCountered, YouCountered };
+
+NanoResult NanoResultOf(const char* text)
+{
+    using TextPtrFn = const char*(__cdecl*)(unsigned category, unsigned id);
+    static const auto textPtr = reinterpret_cast<TextPtrFn>(
+        GetProcAddress(GetModuleHandleA("ldb.dll"), "?GetTextPtr@LDBface@@SAPBDII@Z"));
+    const auto textOf = [](unsigned id, const char* fallback) {
+        const char* t = textPtr ? textPtr(100, id) : nullptr;
+        return std::string(t && *t ? t : fallback);
+    };
+    // (category 110 has the same texts under other ids)
+    static const std::string resisted = textOf(125, "Target resisted.");
+    static const std::string youCountered = textOf(366, "You countered the nano program.");
+    static const std::string targetCountered = textOf(367, "Your target countered the nano program.");
+    if (resisted == text)
+        return NanoResult::Resisted;
+    if (targetCountered == text)
+        return NanoResult::TargetCountered;
+    // Also "You countered %s's attempt to run %s within your NCU."
+    if (youCountered == text || (strncmp(text, "You countered ", 14) == 0 && strstr(text, "'s attempt to run ")))
+        return NanoResult::YouCountered;
+    return NanoResult::None;
+}
+
+using ChatLineFn = void(__thiscall*)(void* self, uint32_t group, const char* text, int style);
+ChatLineFn g_origChatLine = nullptr;
+
+void __fastcall Hook_ChatLine(void* self, void* /*edx*/, uint32_t group, const char* text, int style)
+{
+    g_origChatLine(self, group, text, style);
+
+    const FctConfig& cfg = Cfg().fct;
+    if (!cfg.enable || !text)
+        return;
+    const NanoResult result = NanoResultOf(text);
+    if (result == NanoResult::None)
+        return;
+    const bool onMe = result == NanoResult::YouCountered;
+    void* dynel = onMe ? MyDynel() : NanoTargetDynel();
+    if (cfg.debug)
+        Log("[fct] nano result (group 0x%X, over %p%s): '%s'", group, dynel, onMe ? " (me)" : "", text);
+    const char* shown = result == NanoResult::Resisted ? "Resisted" : "Countered";
+    if (dynel && GroupShown(kGroupMeCastNano, shown))
+        CreateOwnText(dynel, shown, kColorMiss, onMe ? cfg.evadeRgb : cfg.resistRgb);
+}
+
 // Drains: the game prints "You drained %d points of health/nano from the target." and sets the
 // stat directly, so no number is ever made. Show one on our character: health like the game's
 // own heals, nano in the nano colour.
@@ -867,9 +981,13 @@ void __fastcall Hook_CharAction(void* self, void* /*edx*/, int action, int* p20,
     if (cfg.debug)
         Log("[fct] character action 0x%X%s group=0x%X p20=(%d, %d) p28=(%d, %d)", action, mine ? " (me)" : "", chatGroup,
             p20 ? p20[0] : 0, p20 ? p20[1] : 0, p28 ? p28[0] : 0, p28 ? p28[1] : 0);
+    if (mine && (action == kActionNanoDone || action == kActionNanoRemoved || action == kActionNanoStopped))
+        NoteCastEnd();
     // "You increased your nanopool with %d points." (nano programs, items, perks): chat only.
     if (cfg.enable && action == kActionNanoPool && mine && p28 && p28[1] > 0) {
         ShowNanoGain(p28[1]);
+        g_poolGain = p28[1];
+        g_poolGainAt = GetTickCount();
         return;
     }
     if (!cfg.enable || !cfg.drainHeals || action != kActionDrain || !p20 || !p28)
@@ -991,6 +1109,8 @@ bool Install()
             InstallHook("CharacterAction handler", charAction, &Hook_CharAction, &g_origCharAction);
         if (uint8_t* combat = FindUnique(SIG_COMBAT_MESSAGE, "combat-message function"))
             InstallHook("combat-message function", combat, &Hook_Combat, &g_origCombat);
+        if (uint8_t* line = FindUnique(SIG_CHAT_LINE, "chat line function"))
+            InstallHook("chat line function", line, &Hook_ChatLine, &g_origChatLine);
     }
     if (ok) {
         // Optional: damage on yourself in first person goes to an off-screen 2D text in the

@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 namespace prk::dock {
 
@@ -47,7 +49,6 @@ using StringDtorFn = void(__thiscall*)(void* self);
 using DockViewCtorFn = void*(__thiscall*)(void* self, const gui::Rect* frame, const void* identity, const void* title, unsigned resizeMask,
                                           unsigned flags);
 using DockFn = void(__thiscall*)(void* view, const void* config, const GameString* dockName, bool place);
-using WindowFn = void(__thiscall*)(void* window);
 using MonitorCtorFn = void*(__thiscall*)(void* self);
 using MonitorObjectFn = void(__thiscall*)(void* self, void* object);
 using MessageCtorFn = void*(__thiscall*)(void* self, int);
@@ -64,7 +65,6 @@ StringCtorFn StringCtor;
 StringDtorFn StringDtor;
 DockViewCtorFn DockViewCtor; // signature
 DockFn Dock;                 // signature
-WindowFn WindowClose;
 MonitorCtorFn MonitorCtor;
 MonitorObjectFn MonitorObject;
 MessageCtorFn MessageCtor;
@@ -95,6 +95,11 @@ constexpr size_t kMessageAlloc = 0x80;    // Message
 constexpr int kAddChildSlot = 0xA0 / 4;   // View's virtual AddChild(View*, bool)
 constexpr int kMonitorCount = 0x10;       // ObjectMonitor_c: its std::list<BaseObject_c*> at +0x0C, size +0x10
 constexpr int kBaseObject = 8;            // a View's BaseObject_c part
+constexpr int kDockName = 0x184;          // DockableView_c: the name of the dock area it's in (std::string), set by the
+                                          // game each time it's put in one (GUI 0x10038DC7)
+constexpr int kCloseViewSlot = 0xFC / 4;  // DockableView_c's virtual close (GUI 0x10038935), what a window's X calls for
+                                          // each view in it: deletes the view, which takes itself out of the window
+constexpr wchar_t kPlaces[] = L"Windows"; // Clarity.ini's section
 
 struct UtilsString { // Utils.dll String
     alignas(8) uint8_t buf[0x40] = {};
@@ -107,6 +112,44 @@ struct UtilsString { // Utils.dll String
 uint32_t MonitorCount(const void* monitor)
 {
     return monitor ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(monitor) + kMonitorCount) : 0;
+}
+
+std::wstring Wide(const std::string& s) // (names of ours and the game's: ASCII)
+{
+    return std::wstring(s.begin(), s.end());
+}
+
+// Saves the dock area the view is in when that has changed (dragged out of a window, or into another one).
+void NotePlace(Window& w)
+{
+    const auto* s = reinterpret_cast<const GameString*>(static_cast<const uint8_t*>(w.view) + kDockName);
+    if (!w.identity || !s->size || s->size > 200 || s->cap < s->size)
+        return;
+    const std::string now(s->cap >= 16 ? s->ptr : s->buf, s->size);
+    if (now == w.place)
+        return;
+    const std::wstring file = CharacterConfigPath();
+    if (file.empty())
+        return;
+    w.place = now;
+    WritePrivateProfileStringW(kPlaces, Wide(w.identity).c_str(), Wide(now).c_str(), file.c_str());
+    Log("[dock] %s is in \"%s\"", w.identity, now.c_str());
+}
+
+// The dock area to open a view in.
+std::string PlaceOf(const char* identity, const char* dockName)
+{
+    const std::wstring file = CharacterConfigPath();
+    if (file.empty())
+        return dockName;
+    wchar_t saved[256];
+    if (GetPrivateProfileStringW(kPlaces, Wide(identity).c_str(), L"", saved, 256, file.c_str())) {
+        std::string out;
+        for (const wchar_t* c = saved; *c; ++c)
+            out += static_cast<char>(*c);
+        return out;
+    }
+    return PlaceIn(file.substr(0, file.find_last_of(L"/\\") + 1) + L"DockAreas", identity, dockName);
 }
 
 void* NewLayout(NodeCtorFn ctor)
@@ -134,6 +177,35 @@ void* NewLaidOut(NodeCtorFn ctor)
 
 } // namespace
 
+std::string PlaceIn(const std::wstring& folder, const std::string& identity, const std::string& dockName)
+{
+    const auto read = [](const std::wstring& path) {
+        std::ifstream f(path.c_str(), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    };
+    const std::string listed = "&quot;" + identity + "&quot;"; // (among its "docked_view_identities")
+    const std::string own = read(folder + L"\\" + Wide(dockName) + L".xml");
+    if (own.find(listed) != std::string::npos)
+        return dockName;
+    // The newest "DockArea<n>" that lists it: pulled out of a window, it got the first free number.
+    int best = -1;
+    WIN32_FIND_DATAW found;
+    const HANDLE h = FindFirstFileW((folder + L"\\DockArea*.xml").c_str(), &found);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            const int n = _wtoi(found.cFileName + 8);
+            if (n > best && read(folder + L"\\" + found.cFileName).find(listed) != std::string::npos)
+                best = n;
+        } while (FindNextFileW(h, &found));
+        FindClose(h);
+    }
+    if (best >= 0)
+        return "DockArea" + std::to_string(best);
+    const size_t views = own.find("docked_view_identities");
+    const bool others = views != std::string::npos && own.find("&quot;", views) != std::string::npos;
+    return others ? "" : dockName;
+}
+
 bool Init(const char* who)
 {
     if (g_ok)
@@ -147,7 +219,6 @@ bool Init(const char* who)
     ok &= Resolve(CrtNew, "msvcr100.dll", "??2@YAPAXI@Z");
     ok &= Resolve(StringCtor, "Utils.dll", "??0String@@QAE@PBD@Z");
     ok &= Resolve(StringDtor, "Utils.dll", "??1String@@QAE@XZ");
-    ok &= Resolve(WindowClose, gui, "?Close@Window@@QAEXXZ");
     ok &= Resolve(ParentOf, gui, "?GetParent@View@@QBEPAV1@XZ");
     ok &= Resolve(MonitorCtor, "Utils.dll", "??0ObjectMonitor_c@@QAE@XZ");
     ok &= Resolve(MonitorObject, "Utils.dll", "?MonitorObject@ObjectMonitor_c@@QAEXPAVBaseObject_c@@@Z");
@@ -179,6 +250,7 @@ void* MakeView(Window& w, const char* identity, const char* title)
     }
     SetLayoutNode(view, node);
     w.view = view;
+    w.identity = identity;
     return view;
 }
 
@@ -196,9 +268,11 @@ bool Open(Window& w, const char* dockName)
     MonitorObject(w.monitor, static_cast<uint8_t*>(w.view) + kBaseObject);
     alignas(8) uint8_t config[kMessageAlloc] = {};
     MessageCtor(config, 0);
-    const GameString name = StdString(dockName);
+    const std::string place = PlaceOf(w.identity, dockName);
+    const GameString name = StdString(place.c_str());
     Dock(w.view, config, &name, true);
     MessageDtor(config);
+    NotePlace(w);
     return true;
 }
 
@@ -210,6 +284,7 @@ bool Alive(Window& w)
         w.view = nullptr; // deleted with its window
         return false;
     }
+    NotePlace(w);
     return true;
 }
 
@@ -254,8 +329,8 @@ void Front(Window& w)
 
 void Close(Window& w)
 {
-    if (void* win = GameWindow(w))
-        WindowClose(win); // as its own close button (the game deletes it and the view)
+    if (Alive(w))
+        reinterpret_cast<void(__thiscall*)(void*)>((*static_cast<void***>(w.view))[kCloseViewSlot])(w.view);
 }
 
 // --- entries in the window's "i" menu -------------------------------------------------------------------

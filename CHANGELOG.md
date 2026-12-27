@@ -2,6 +2,19 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.41
+
+### Floating Combat Text
+- **"Resisted" and "Countered"** show over your target when it resists or counters your nano. "Countered" shows over you when you counter one.
+- **Nano someone gives you shows once.** It used to show the same number twice.
+
+### Windows
+- **Clarity's windows open where you left them.** If you had put another window, such as your inventory, in the damage meter's window as a tab, the meter kept opening in there even after you dragged it out. The same goes for Friends, Missing Buff Alert, Mission Reward and `/clarity`.
+- **Closing one of them no longer closes the windows tabbed with it.**
+
+### Minimap
+- The walls worked out from the rooms' shapes are gone, as they didn't work well. Rooms are outlined by their floor, all in the same brightness, and the dashed ways follow the same outlines.
+
 ## 0.1.40
 
 ### Raid Frames (new)

@@ -33,6 +33,18 @@ const Command kCommands[] = {
     {L"/friends", L"the friends of all your characters: level, profession, zone"},
     {L"/lootroll", L"the last loot rolls  (/lootroll test: samples)"},
 };
+struct Key {
+    std::vector<const wchar_t*> keys;
+    const wchar_t* what;
+};
+const Key kKeys[] = {
+    {{L"Alt", L"M"}, L"minimap on / off"},
+    {{L"Alt", L"R"}, L"raid frames on / off"},
+    {{L"Alt", L"D"}, L"damage meter"},
+    {{L"Alt", L"F"}, L"friends"},
+    {{L"Ctrl", L"Shift", L"U"}, L"hide the interface (nameplates and numbers stay)"},
+};
+constexpr int kKeyCount = static_cast<int>(sizeof kKeys / sizeof kKeys[0]);
 constexpr int kCommandCount = static_cast<int>(sizeof kCommands / sizeof kCommands[0]);
 
 float Width(int font, const std::wstring& s)
@@ -129,7 +141,7 @@ bool EnsureFonts()
 
 int Height(int features)
 {
-    return FeaturesTop() + features * kRowH + kGapH + kSectionH + kCommandCount * kLineH + kGapH + kSectionH + kLineH + kGapH + 20 + kPad;
+    return FeaturesTop() + features * kRowH + kGapH + kSectionH + kCommandCount * kLineH + kGapH + kSectionH + kKeyCount * kLineH + kGapH + 20 + kPad;
 }
 
 RECT FeatureRect(int i)
@@ -175,20 +187,23 @@ void Paint(gfx::Canvas& c, const std::wstring& version, const std::vector<Featur
     }
     y += kGapH;
 
-    // The key.
+    // The keys.
     Section(c, L"Keys", y);
     y += kSectionH;
-    int x = kPad + 4;
-    for (const wchar_t* k : {L"Ctrl", L"Shift", L"U"}) {
-        const float kw = Width(kFontKey, k) + 12;
-        c.Chamfer(static_cast<float>(x), y + 2.0f, x + kw, y + kLineH - 2.0f, 3.0f, 1.0f,
-                  [](float t, int) { return gfx::Canvas::Mix(0x3A3F45, 0x24282C, t); });
-        c.ChamferStroke(static_cast<float>(x), y + 2.0f, x + kw, y + kLineH - 2.0f, 3.0f, 1.0f, 0x6A6F74, 1.0f, [](float, float) { return true; });
-        Text(c, kFontKey, k, x + 6, y + 1, kLineH - 2, kText);
-        x += static_cast<int>(kw) + 4;
+    for (const Key& key : kKeys) {
+        int x = kPad + 4;
+        for (const wchar_t* k : key.keys) {
+            const float kw = Width(kFontKey, k) + 12;
+            c.Chamfer(static_cast<float>(x), y + 2.0f, x + kw, y + kLineH - 2.0f, 3.0f, 1.0f,
+                      [](float t, int) { return gfx::Canvas::Mix(0x3A3F45, 0x24282C, t); });
+            c.ChamferStroke(static_cast<float>(x), y + 2.0f, x + kw, y + kLineH - 2.0f, 3.0f, 1.0f, 0x6A6F74, 1.0f, [](float, float) { return true; });
+            Text(c, kFontKey, k, x + 6, y + 1, kLineH - 2, kText);
+            x += static_cast<int>(kw) + 4;
+        }
+        Text(c, kFontText, key.what, kCmdTextX, y, kLineH, kBody);
+        y += kLineH;
     }
-    Text(c, kFontText, L"hide the interface (nameplates and numbers stay)", kCmdTextX, y, kLineH, kBody);
-    y += kLineH + kGapH;
+    y += kGapH;
     Text(c, kFontSmall, L"More settings: the game's Options window, Clarity tab.", kPad, y, 20, kDim);
     Opaque(c);
 }

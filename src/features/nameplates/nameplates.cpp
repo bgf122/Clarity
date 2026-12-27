@@ -98,6 +98,7 @@ struct Plate {
     bool modern = false;        // drawn in the Modern style (Repaint: flat bar, percentage, level)
     std::wstring level;         // Modern: drawn by Repaint in the bar's colour; empty = none
     float levelX = 0.0f, levelY = 0.0f;
+    int levelOf = 0;            // the character's level when drawn (LevelOf); a new one draws the plate again
     // "Attacking you" band (red, round the frame): fill and outline masks of its box, whose (0, 0) is
     // texel (atkX, atkY), and how strongly they're painted (0 = off, blinks).
     raster::Mask atkFill, atkOutline;
@@ -205,26 +206,42 @@ T& Field(uint8_t* obj, int off)
 
 // --- texture composition ------------------------------------------------------------------
 
+// The whole texture, premultiplied. There is one set of pixels, used again by each Canvas (one at a time, on the game
+// thread) and cleared only where the last one was painted: 4 MB anew for every plate took a good part of its time.
 struct Canvas {
-    std::vector<float> r, g, b, a; // premultiplied
+    static inline std::vector<float> r, g, b, a;
+    static inline RECT box{}; // where anything was painted
 
-    Canvas() : r(kTexW * kTexH), g(kTexW * kTexH), b(kTexW * kTexH), a(kTexW * kTexH) {}
+    Canvas()
+    {
+        if (a.empty()) {
+            for (std::vector<float>* v : {&r, &g, &b, &a})
+                v->assign(static_cast<size_t>(kTexW) * kTexH, 0.0f);
+        }
+        for (int y = box.top; y < box.bottom; ++y)
+            for (std::vector<float>* v : {&r, &g, &b, &a})
+                std::fill_n(v->begin() + static_cast<size_t>(y) * kTexW + box.left, box.right - box.left, 0.0f);
+        box = {kTexW, kTexH, 0, 0};
+    }
+    Canvas(const Canvas&) = delete;
+    Canvas& operator=(const Canvas&) = delete;
 
     void Over(int x0, int y0, const raster::Mask& m, uint32_t rgb, float alpha)
     {
         const float cr = ((rgb >> 16) & 0xFF) / 255.0f, cg = ((rgb >> 8) & 0xFF) / 255.0f, cb = (rgb & 0xFF) / 255.0f;
-        for (int y = 0; y < m.h; ++y) {
-            const int ty = y0 + y;
-            if (ty < 0 || ty >= kTexH)
-                continue;
-            for (int x = 0; x < m.w; ++x) {
-                const int tx = x0 + x;
-                if (tx < 0 || tx >= kTexW)
-                    continue;
-                const float sa = std::clamp(m.a[y * m.w + x] * alpha, 0.0f, 1.0f);
+        const int xs = std::max(0, -x0), xe = std::min(m.w, kTexW - x0);
+        const int ys = std::max(0, -y0), ye = std::min(m.h, kTexH - y0);
+        if (xs >= xe || ys >= ye)
+            return;
+        Painted(x0 + xs, y0 + ys, x0 + xe, y0 + ye);
+        for (int y = ys; y < ye; ++y) {
+            const float* from = m.a.data() + static_cast<size_t>(y) * m.w;
+            const size_t to = static_cast<size_t>(y0 + y) * kTexW + x0;
+            for (int x = xs; x < xe; ++x) {
+                const float sa = std::clamp(from[x] * alpha, 0.0f, 1.0f);
                 if (sa <= 0.0f)
                     continue;
-                const size_t i = static_cast<size_t>(ty) * kTexW + tx;
+                const size_t i = to + x;
                 r[i] = cr * sa + r[i] * (1.0f - sa);
                 g[i] = cg * sa + g[i] * (1.0f - sa);
                 b[i] = cb * sa + b[i] * (1.0f - sa);
@@ -237,6 +254,7 @@ struct Canvas {
     {
         if (x < 0 || y < 0 || x >= kTexW || y >= kTexH || alpha <= 0.0f)
             return;
+        Painted(x, y, x + 1, y + 1);
         alpha = std::min(alpha, 1.0f);
         const size_t i = static_cast<size_t>(y) * kTexW + x;
         r[i] = ((rgb >> 16) & 0xFF) / 255.0f * alpha + r[i] * (1.0f - alpha);
@@ -245,39 +263,58 @@ struct Canvas {
         a[i] = alpha + a[i] * (1.0f - alpha);
     }
 
-    std::vector<uint32_t> ToArgb() const
+    static void Painted(LONG x0, LONG y0, LONG x1, LONG y1)
     {
-        std::vector<uint32_t> out(kTexW * kTexH);
-        for (size_t i = 0; i < out.size(); ++i) {
-            const float al = a[i];
-            if (al <= 0.0f) {
-                out[i] = 0;
-                continue;
-            }
-            auto ch = [&](float v) { return static_cast<uint32_t>(std::clamp(v / al, 0.0f, 1.0f) * 255.0f + 0.5f); };
-            out[i] = (static_cast<uint32_t>(al * 255.0f + 0.5f) << 24) | (ch(r[i]) << 16) | (ch(g[i]) << 8) | ch(b[i]);
-        }
-        return out;
+        box = {std::min(box.left, x0), std::min(box.top, y0), std::max(box.right, x1), std::max(box.bottom, y1)};
+    }
+
+    // A texel in straight-alpha ARGB.
+    uint32_t Argb(size_t i) const
+    {
+        const float al = a[i];
+        if (al <= 0.0f)
+            return 0;
+        auto ch = [&](float v) { return static_cast<uint32_t>(std::clamp(v / al, 0.0f, 1.0f) * 255.0f + 0.5f); };
+        return (static_cast<uint32_t>(al * 255.0f + 0.5f) << 24) | (ch(r[i]) << 16) | (ch(g[i]) << 8) | ch(b[i]);
+    }
+
+    void ToArgb(std::vector<uint32_t>& out) const
+    {
+        out.assign(static_cast<size_t>(kTexW) * kTexH, 0);
+        for (int y = box.top; y < box.bottom; ++y)
+            for (size_t i = static_cast<size_t>(y) * kTexW + box.left, end = i + (box.right - box.left); i < end; ++i)
+                out[i] = Argb(i);
     }
 };
+
+// A text ready to paint: its letters, and the outline and shadow under them.
+struct TextMasks {
+    raster::Mask fill, edge;
+};
+
+TextMasks MakeText(const raster::Font& font, const std::wstring& s)
+{
+    const int w = static_cast<int>(std::ceil(font.TextWidth(s.c_str(), static_cast<int>(s.size())))) + 2 * kPad;
+    const int h = static_cast<int>(std::ceil(font.Height())) + 2 * kPad;
+    TextMasks t;
+    t.fill = raster::Rasterize(font, s.c_str(), static_cast<int>(s.size()), kPad, kPad, w, h);
+    t.edge = raster::Dilate(t.fill, g_outline);
+    const raster::Mask shadow = raster::Shadow(t.edge, g_shadowOffset, g_shadowBlur);
+    for (size_t i = 0; i < t.edge.a.size(); ++i)
+        t.edge.a[i] = std::max(t.edge.a[i], kShadowAlpha * shadow.a[i]);
+    return t;
+}
 
 // Outlined, shadowed text with its top-left at (x, y).
 void DrawText(Canvas& c, const raster::Font& font, const std::wstring& s, float x, float y, uint32_t rgb)
 {
     if (s.empty())
         return;
-    const int w = static_cast<int>(std::ceil(font.TextWidth(s.c_str(), static_cast<int>(s.size())))) + 2 * kPad;
-    const int h = static_cast<int>(std::ceil(font.Height())) + 2 * kPad;
-    const raster::Mask fill = raster::Rasterize(font, s.c_str(), static_cast<int>(s.size()), kPad, kPad, w, h);
-    const raster::Mask outline = raster::Dilate(fill, g_outline);
-    raster::Mask edge = outline;
-    const raster::Mask shadow = raster::Shadow(outline, g_shadowOffset, g_shadowBlur);
-    for (size_t i = 0; i < edge.a.size(); ++i)
-        edge.a[i] = std::max(outline.a[i], kShadowAlpha * shadow.a[i]);
+    const TextMasks t = MakeText(font, s);
     const int x0 = static_cast<int>(std::lround(x)) - kPad;
     const int y0 = static_cast<int>(std::lround(y)) - kPad;
-    c.Over(x0, y0, edge, 0x000000, 1.0f);
-    c.Over(x0, y0, fill, rgb, 1.0f);
+    c.Over(x0, y0, t.edge, 0x000000, 1.0f);
+    c.Over(x0, y0, t.fill, rgb, 1.0f);
 }
 
 std::wstring Widen(const std::string& s)
@@ -605,10 +642,11 @@ void RenderModern(Plate& p, const game::Identity& id, uint8_t* ind)
     // "attacking you" red.
     if (p.role != Role::Normal) {
         const uint32_t rgb = p.role == Role::Fighting ? 0xFF8A1A : (p.alsoFight ? 0xFFD21F : 0xFFFFFF);
-        raster::Mask mask(kTexW, kTexH);
-        Brackets(mask, 0, 0, left, top, right, bottom, len, th);
-        c.Over(0, 0, raster::Dilate(mask, g_outline), 0x000000, 1.0f);
-        c.Over(0, 0, mask, rgb, 1.0f);
+        const int ox = left - g_outline, oy = top - g_outline; // (only their box, with room for the outline)
+        raster::Mask mask(right - left + 2 * g_outline, bottom - top + 2 * g_outline);
+        Brackets(mask, ox, oy, left, top, right, bottom, len, th);
+        c.Over(ox, oy, raster::Dilate(mask, g_outline), 0x000000, 1.0f);
+        c.Over(ox, oy, mask, rgb, 1.0f);
     }
 
     // "Attacking you": longer arms and slightly thicker than the target brackets. Below them, the org.
@@ -631,7 +669,7 @@ void RenderModern(Plate& p, const game::Identity& id, uint8_t* ind)
         FillRect(p.text, left, top, right - left, bottom - top, static_cast<uint32_t>(panel * 255.0f + 0.5f) << 24);
         Composite(p.text, c);
     } else {
-        p.text = c.ToArgb();
+        c.ToArgb(p.text);
     }
     p.nameCap = std::max(1.0f, g_mNameFont.Ascent() * 0.72f); // cap height ~ 0.72 of the ascent
     p.hpPct = -1;
@@ -667,7 +705,23 @@ void Ring(Canvas& c, float x0, float y0, float x1, float y1, float cut, float fr
 {
     for (int y = std::max(0, static_cast<int>(std::floor(y0))); y < std::min(kTexH, static_cast<int>(std::ceil(y1))); ++y) {
         const uint32_t rgb = rgbAt(std::clamp((y + 0.5f - y0) / (y1 - y0), 0.0f, 1.0f));
+        // Most of a row is the middle, a texel or more past the ring's inner edge (nothing to paint), or, in a filled
+        // one (a huge `to`), past its outer edge (all covered): no distances there.
+        const bool filled = to > 1e5f;
+        const float deep = (filled ? from : to) + 1.0f;
+        const float hx = (x1 - x0) * 0.5f, hy = (y1 - y0) * 0.5f, ay = std::fabs(y + 0.5f - (y0 + hy));
+        const float reach = ay <= hy - deep ? std::min(hx - deep, hx + hy - cut - ay - deep * 1.41421357f) - 0.01f : -1.0f;
+        const int midFrom = reach > 1.0f ? static_cast<int>(std::ceil(x0 + hx - reach)) : kTexW;
+        const int midTo = reach > 1.0f ? static_cast<int>(std::floor(x0 + hx + reach)) : kTexW;
         for (int x = std::max(0, static_cast<int>(std::floor(x0))); x < std::min(kTexW, static_cast<int>(std::ceil(x1))); ++x) {
+            if (x >= midFrom && x < midTo) {
+                if (!filled) {
+                    x = midTo - 1;
+                } else if (keep(x + 0.5f, y + 0.5f)) {
+                    c.Blend(x, y, rgb, alpha);
+                }
+                continue;
+            }
             if (!keep(x + 0.5f, y + 0.5f))
                 continue;
             const float d = ChamferDist(x + 0.5f, y + 0.5f, x0, y0, x1, y1, cut);
@@ -688,7 +742,7 @@ void Line(Canvas& c, float x0, float y0, float x1, float y1, float width, uint32
              x < std::min(kTexW, static_cast<int>(std::ceil(std::max(x0, x1) + r)) + 1); ++x) {
             const float qx = x + 0.5f - x0, qy = y + 0.5f - y0;
             const float t = len2 > 0.0f ? std::clamp((qx * dx + qy * dy) / len2, 0.0f, 1.0f) : 0.0f;
-            c.Blend(x, y, rgb, alpha * std::clamp(r + 0.5f - std::hypot(qx - t * dx, qy - t * dy), 0.0f, 1.0f));
+            c.Blend(x, y, rgb, alpha * std::clamp(r + 0.5f - std::sqrt((qx - t * dx) * (qx - t * dx) + (qy - t * dy) * (qy - t * dy)), 0.0f, 1.0f));
         }
     }
 }
@@ -837,7 +891,7 @@ void RenderUncached(Plate& p, const game::Identity& id, uint8_t* ind)
     p.hitHalfW = visHalfW;
     p.visTop = y0;
     p.visBottom = static_cast<float>(p.anchorRow - 2);
-    p.text = c.ToArgb();
+    c.ToArgb(p.text);
     p.nameCap = std::max(1.0f, cap);
     p.hpPct = -1;
     p.barRgb = 0;
@@ -893,28 +947,43 @@ std::string RenderKey(const Plate& p, const game::Identity& id, uint8_t* ind)
     return k;
 }
 
-// The texels with content: the text layer's visible pixels, and what Repaint adds over it.
-RECT ContentOf(const Plate& p)
+// The text layer's visible texels.
+RECT VisibleOf(const Plate& p)
 {
     RECT r{kTexW, kTexH, 0, 0};
     for (int y = 0; y < kTexH; ++y) {
         const uint32_t* row = p.text.data() + static_cast<size_t>(y) * kTexW;
-        for (int x = 0; x < kTexW; ++x) {
-            if (!(row[x] >> 24))
-                continue;
-            r.left = std::min<LONG>(r.left, x);
-            r.right = std::max<LONG>(r.right, x + 1);
-            r.top = std::min<LONG>(r.top, y);
-            r.bottom = std::max<LONG>(r.bottom, y + 1);
-        }
+        int from = 0, to = kTexW;
+        while (from < to && !(row[from] >> 24))
+            ++from;
+        if (from == to)
+            continue;
+        while (!(row[to - 1] >> 24))
+            --to;
+        r = {std::min<LONG>(r.left, from), std::min<LONG>(r.top, y), std::max<LONG>(r.right, to), y + 1};
     }
-    if (r.right <= r.left)
-        r = {};
-    return Union(Union(r, BracketArea(p)), Union(BarArea(p), LevelArea(p)));
+    return r.right <= r.left ? RECT{} : r;
+}
+
+// The texels with content: those (`visible`), and what Repaint adds over them.
+RECT ContentOf(const Plate& p, const RECT& visible)
+{
+    return Union(Union(visible, BracketArea(p)), Union(BarArea(p), LevelArea(p)));
+}
+
+// The level Modern's plate shows, 0 = none (switched off, or not known).
+int LevelOf(const game::Identity& id)
+{
+    const NameplateConfig& cfg = Cfg().np;
+    if (cfg.style != kStyleModern || !cfg.showLevel || id.type != kTypeCharacter)
+        return 0;
+    const int level = n3::GetSkill(id, n3::kStatLevel);
+    return level > 0 && level != n3::kNoValue ? level : 0;
 }
 
 void RenderText(Plate& p, const game::Identity& id, uint8_t* ind)
 {
+    p.levelOf = LevelOf(id);
     const std::string key = RenderKey(p, id, ind);
     for (auto it = g_rendered.begin(); it != g_rendered.end(); ++it) {
         if (it->key != key)
@@ -935,28 +1004,14 @@ void RenderText(Plate& p, const game::Identity& id, uint8_t* ind)
         p.hitHalfW = r.hitHalfW, p.visTop = r.visTop, p.visBottom = r.visBottom, p.nameCap = r.nameCap;
         p.hpPct = -1;
         p.barRgb = 0;
-        p.content = ContentOf(p);
+        p.content = ContentOf(p, r.box);
         return;
     }
     RenderUncached(p, id, ind);
-    p.content = ContentOf(p);
     Rendered r;
     r.key = key;
-    for (int y = 0; y < kTexH; ++y) { // the text layer's own box (ContentOf adds the bar and band)
-        const uint32_t* row = p.text.data() + static_cast<size_t>(y) * kTexW;
-        for (int x = 0; x < kTexW; ++x) {
-            if (!(row[x] >> 24))
-                continue;
-            if (r.box.right <= r.box.left) {
-                r.box = {x, y, x + 1, y + 1};
-            } else {
-                r.box.left = std::min<LONG>(r.box.left, x);
-                r.box.right = std::max<LONG>(r.box.right, x + 1);
-                r.box.top = std::min<LONG>(r.box.top, y);
-                r.box.bottom = std::max<LONG>(r.box.bottom, y + 1);
-            }
-        }
-    }
+    r.box = VisibleOf(p);
+    p.content = ContentOf(p, r.box);
     const int bw = r.box.right - r.box.left;
     r.px.reserve(static_cast<size_t>(std::max(0, bw)) * std::max<LONG>(0, r.box.bottom - r.box.top));
     for (int y = r.box.top; y < r.box.bottom; ++y)
@@ -1029,24 +1084,47 @@ void OverMask(std::vector<uint32_t>& px, int x0, int y0, const raster::Mask& m, 
 // Straight-alpha "over" of a canvas onto ARGB pixels.
 void Composite(std::vector<uint32_t>& px, const Canvas& c)
 {
-    const std::vector<uint32_t> top = c.ToArgb();
-    for (size_t i = 0; i < px.size(); ++i) {
-        const uint32_t s = top[i];
-        const float sa = (s >> 24) / 255.0f;
-        if (sa <= 0.0f)
-            continue;
-        const uint32_t d = px[i];
-        const float da = (d >> 24) / 255.0f;
-        const float oa = sa + da * (1.0f - sa);
-        uint32_t out = static_cast<uint32_t>(oa * 255.0f + 0.5f) << 24;
-        for (int shift = 0; shift <= 16; shift += 8) {
-            const float sc = ((s >> shift) & 0xFF) / 255.0f;
-            const float dc = ((d >> shift) & 0xFF) / 255.0f;
-            const float oc = (sc * sa + dc * da * (1.0f - sa)) / oa;
-            out |= static_cast<uint32_t>(std::clamp(oc, 0.0f, 1.0f) * 255.0f + 0.5f) << shift;
+    for (int y = c.box.top; y < c.box.bottom; ++y) {
+        for (size_t i = static_cast<size_t>(y) * kTexW + c.box.left, end = i + (c.box.right - c.box.left); i < end; ++i) {
+            const uint32_t s = c.Argb(i);
+            const float sa = (s >> 24) / 255.0f;
+            if (sa <= 0.0f)
+                continue;
+            const uint32_t d = px[i];
+            const float da = (d >> 24) / 255.0f;
+            const float oa = sa + da * (1.0f - sa);
+            uint32_t out = static_cast<uint32_t>(oa * 255.0f + 0.5f) << 24;
+            for (int shift = 0; shift <= 16; shift += 8) {
+                const float sc = ((s >> shift) & 0xFF) / 255.0f;
+                const float dc = ((d >> shift) & 0xFF) / 255.0f;
+                const float oc = (sc * sa + dc * da * (1.0f - sa)) / oa;
+                out |= static_cast<uint32_t>(std::clamp(oc, 0.0f, 1.0f) * 255.0f + 0.5f) << shift;
+            }
+            px[i] = out;
         }
-        px[i] = out;
     }
+}
+
+// Modern's levels and percentages, kept: they're painted again with every change of health, mostly the same ones.
+const TextMasks& KeptText(const raster::Font& font, const std::wstring& s)
+{
+    struct Kept {
+        HFONT font;
+        std::wstring text;
+        TextMasks masks;
+    };
+    static std::list<Kept> kept; // most recently used first
+    constexpr size_t kMax = 48;
+    for (auto it = kept.begin(); it != kept.end(); ++it) {
+        if (it->font == font.font && it->text == s) {
+            kept.splice(kept.begin(), kept, it);
+            return kept.front().masks;
+        }
+    }
+    kept.push_front({font.font, s, MakeText(font, s)});
+    if (kept.size() > kMax)
+        kept.pop_back();
+    return kept.front().masks;
 }
 
 // Outlined, shadowed text (as DrawText) straight onto the pixels, only inside clip.
@@ -1055,18 +1133,11 @@ void DrawTextPx(std::vector<uint32_t>& px, const raster::Font& font, const std::
 {
     if (s.empty())
         return;
-    const int w = static_cast<int>(std::ceil(font.TextWidth(s.c_str(), static_cast<int>(s.size())))) + 2 * kPad;
-    const int h = static_cast<int>(std::ceil(font.Height())) + 2 * kPad;
-    const raster::Mask fill = raster::Rasterize(font, s.c_str(), static_cast<int>(s.size()), kPad, kPad, w, h);
-    const raster::Mask outline = raster::Dilate(fill, g_outline);
-    raster::Mask edge = outline;
-    const raster::Mask shadow = raster::Shadow(outline, g_shadowOffset, g_shadowBlur);
-    for (size_t i = 0; i < edge.a.size(); ++i)
-        edge.a[i] = std::max(outline.a[i], kShadowAlpha * shadow.a[i]);
+    const TextMasks& t = KeptText(font, s);
     const int x0 = static_cast<int>(std::lround(x)) - kPad;
     const int y0 = static_cast<int>(std::lround(y)) - kPad;
-    OverMask(px, x0, y0, edge, 0x000000, 1.0f, &clip);
-    OverMask(px, x0, y0, fill, rgb, 1.0f, &clip);
+    OverMask(px, x0, y0, t.edge, 0x000000, 1.0f, &clip);
+    OverMask(px, x0, y0, t.fill, rgb, 1.0f, &clip);
 }
 
 // The texels each changing part covers.
@@ -1157,9 +1228,10 @@ void Upload(Plate& p, int tenths, uint32_t barRgb, bool full)
     p.hpPct = tenths;
     p.barRgb = barRgb;
     if (full || p.px.size() != p.text.size()) {
-        p.px = p.text;
         // The whole texture the first time (what's in a new one is unknown); after that only where the
         // last content or the new is - everything else is clear in both.
+        if (!p.sent || p.px.size() != p.text.size())
+            p.px = p.text;
         Repaint(p, p.sent ? Union(p.sentContent, p.content) : RECT{0, 0, kTexW, kTexH});
         p.sent = true;
         p.sentContent = p.content;
@@ -1499,6 +1571,26 @@ bool KeepsGameTag(uint8_t* ind, const game::Identity& id)
     return !KindVisible(tag.kind);
 }
 
+// The game makes the tags of everyone who has come near in one go; their plates are made one a frame (they fade in anyway):
+// a crowd's at once was a hitch of 100 ms. The plates of one frame come right after each other, so a new one waits until the
+// last was finished this long ago; the update tries again each frame. Your targets' plates, and one taking over from
+// another of the same character's, are made at once.
+constexpr double kBuildGapMs = 3.0;
+double g_builtAt = 0.0;
+
+bool WaitsItsTurn(uint8_t* ind, const game::Identity& id)
+{
+    if (RoleOf(ind) != Role::Normal || g_plates.count(ind) || perf::Now() - g_builtAt >= kBuildGapMs)
+        return false;
+    const auto last = g_lastPlate.find(Key(id));
+    if (last != g_lastPlate.end() && GetTickCount() - last->second.tick < 3000)
+        return false;
+    for (const auto& [other, plate] : g_plates)
+        if (plate.id.type == id.type && plate.id.instance == id.instance)
+            return false;
+    return true;
+}
+
 void Build(uint8_t* ind)
 {
     void* sprite = Sprite(ind);
@@ -1515,6 +1607,10 @@ void Build(uint8_t* ind)
         return; // without the delete hook we couldn't free our texture
 
     const game::Identity id = Field<game::Identity>(ind, kIndIdentity);
+    if (WaitsItsTurn(ind, id)) {
+        game::VisualSpriteSetInvisible(Field<void*>(ind, kIndSprite)); // (not the game's own tag meanwhile)
+        return;
+    }
     Plate& p = g_plates[ind];
     if (!p.vm) {
         if (!TakeTexture(p)) {
@@ -1597,6 +1693,7 @@ void Build(uint8_t* ind)
     }
     p.version = g_version.load();
     game::SwapSpriteMaterial(sprite, game::VisualMaterialMaterial(p.vm));
+    g_builtAt = perf::Now();
 }
 
 // Back to the game's own look: its material and quad, our texture freed.
@@ -1706,6 +1803,10 @@ int __fastcall Hook_Update(uint8_t* ind)
         game::VisualSpriteSetInvisible(Field<void*>(ind, kIndSprite));
         return keep; // footprint kept until it ages out, see the stacking loop
     }
+
+    // Someone has levelled (the game keeps their tag as it is), or their level is known only now.
+    if (const int level = LevelOf(id); level && level != p.levelOf)
+        rerender = true;
 
     int pct = -1;
     uint32_t rgb = 0;

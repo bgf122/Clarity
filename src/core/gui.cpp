@@ -98,6 +98,9 @@ ViewFloatFn ViewWidthFn, ViewHeightFn;
 ObjectFn ViewParent;
 SurfaceCtorFn SurfaceCtor;
 SurfaceUpdateFn SurfaceUpdate;
+SurfaceUpdateFn AreaUpdate; // ViewArea_c::UpdateTexture: one of a surface's tiles (the same arguments; optional)
+// ViewSurface_c: its tiles, columns x rows of them, row by row; ViewArea_c: its size (floats).
+constexpr int kSurfaceCols = 0x48, kSurfaceRows = 0x4C, kSurfaceAreas = 0x58, kAreaW = 0x70, kAreaH = 0x74;
 SurfaceFrameFn SurfaceSrc, SurfaceDst;
 SpriteCtorFn SpriteCtor;
 SpriteDataFn SpriteData;
@@ -230,6 +233,7 @@ bool Init(const char* who)
     ok &= Resolve(ViewParent, gui, "?GetParent@View@@QBEPAV1@XZ");
     ok &= Resolve(ViewHeightFn, gui, "?Height@View@@QBEMXZ");
     ok &= Resolve(SurfaceCtor, gui, "??0ViewSurface_c@@QAE@PAVSpriteInfo_t@@I@Z");
+    Resolve(AreaUpdate, gui, "?UpdateTexture@ViewArea_c@@QAEXPAVSpriteInfo_t@@ABVRect@@ABVPoint@@@Z");
     ok &= Resolve(SurfaceUpdate, gui, "?UpdateTexture@ViewSurface_c@@QAEXPAVSpriteInfo_t@@ABVRect@@ABVPoint@@@Z");
     ok &= Resolve(SurfaceSrc, gui, "?SetSrcFrame@ViewSurface_c@@QAEXABVRect@@@Z");
     ok &= Resolve(SurfaceDst, gui, "?SetDstFrame@ViewSurface_c@@QAEXABVRect@@@Z");
@@ -702,6 +706,38 @@ bool AttachPainted(Surface& s, void* view, int w, int h, float k)
     return true;
 }
 
+// Calls fn(tile, its rectangle) for the surface's tiles that `r` touches. False (nothing called) if they aren't as expected.
+template <typename F>
+bool ForTiles(void* surface, const RECT& r, F&& fn)
+{
+    const auto* s = static_cast<const uint8_t*>(surface);
+    const int cols = *reinterpret_cast<const int*>(s + kSurfaceCols), rows = *reinterpret_cast<const int*>(s + kSurfaceRows);
+    uint8_t* const* first = *reinterpret_cast<uint8_t* const* const*>(s + kSurfaceAreas);
+    uint8_t* const* last = *reinterpret_cast<uint8_t* const* const*>(s + kSurfaceAreas + 4);
+    if (!AreaUpdate || cols < 1 || rows < 1 || cols > 1024 || rows > 1024 || !first || last - first != static_cast<ptrdiff_t>(cols) * rows ||
+        cols * rows < 2)
+        return false;
+    auto size = [](const uint8_t* area, int at) { return static_cast<int>(*reinterpret_cast<const float*>(area + at)); };
+    int w = 0, h = 0;
+    for (int i = 0; i < cols; ++i)
+        w += size(first[i], kAreaW);
+    for (int j = 0; j < rows; ++j)
+        h += size(first[j * cols], kAreaH);
+    if (w < r.right || h < r.bottom)
+        return false;
+    for (int j = 0, y = 0; j < rows && y < r.bottom; ++j) {
+        const int th = size(first[j * cols], kAreaH);
+        for (int i = 0, x = 0; y + th > r.top && i < cols && x < r.right; ++i) {
+            const int tw = size(first[j * cols + i], kAreaW);
+            if (x + tw > r.left)
+                fn(first[j * cols + i], RECT{x, y, x + tw, y + th});
+            x += tw;
+        }
+        y += th;
+    }
+    return true;
+}
+
 void Upload(Surface& s, const gfx::Canvas& c, const RECT* part)
 {
     if (!s.sprite)
@@ -718,29 +754,45 @@ void Upload(Surface& s, const gfx::Canvas& c, const RECT* part)
         if (r.right <= r.left || r.bottom <= r.top)
             return;
     }
-    for (int y = r.top; y < r.bottom; ++y) {
-        uint8_t* row = data + static_cast<size_t>(y) * stride;
-        for (int x = r.left; x < r.right; ++x) {
-            uint32_t argb = 0;
-            const float* p = &c.px[(static_cast<size_t>(y) * c.w + x) * 4];
-            const float a = p[3];
-            if (a > 0.0f) {
-                auto ch = [&](float v) { return static_cast<uint32_t>(std::clamp(v / a, 0.0f, 1.0f) * 255.0f + 0.5f); };
-                argb = (static_cast<uint32_t>(std::min(a, 1.0f) * 255.0f + 0.5f) << 24) | (ch(p[0]) << 16) | (ch(p[1]) << 8) | ch(p[2]);
-            }
-            if (format == kSfA8R8G8B8) {
-                memcpy(row + x * 4, &argb, 4);
-            } else if (format == kSfA1R5G5B5) {
-                const uint16_t v = static_cast<uint16_t>(((argb >> 31) << 15) | (((argb >> 19) & 0x1F) << 10) | (((argb >> 11) & 0x1F) << 5) |
-                                                         ((argb >> 3) & 0x1F));
-                memcpy(row + x * 2, &v, 2);
-            } else {
-                const uint16_t v = static_cast<uint16_t>(((argb >> 28) << 12) | (((argb >> 20) & 0xF) << 8) | (((argb >> 12) & 0xF) << 4) |
-                                                         ((argb >> 4) & 0xF));
+    // The canvas's pixels of `area` into the sprite; whether any of them changed.
+    auto put = [&](const RECT& area) {
+        bool changed = false;
+        for (int y = area.top; y < area.bottom; ++y) {
+            uint8_t* row = data + static_cast<size_t>(y) * stride;
+            for (int x = area.left; x < area.right; ++x) {
+                uint32_t argb = 0;
+                const float* p = &c.px[(static_cast<size_t>(y) * c.w + x) * 4];
+                const float a = p[3];
+                if (a > 0.0f) {
+                    auto ch = [&](float v) { return static_cast<uint32_t>(std::clamp(v / a, 0.0f, 1.0f) * 255.0f + 0.5f); };
+                    argb = (static_cast<uint32_t>(std::min(a, 1.0f) * 255.0f + 0.5f) << 24) | (ch(p[0]) << 16) | (ch(p[1]) << 8) | ch(p[2]);
+                }
+                if (format == kSfA8R8G8B8) {
+                    changed |= std::memcmp(row + x * 4, &argb, 4) != 0;
+                    memcpy(row + x * 4, &argb, 4);
+                    continue;
+                }
+                const uint16_t v = static_cast<uint16_t>(
+                    format == kSfA1R5G5B5 ? ((argb >> 31) << 15) | (((argb >> 19) & 0x1F) << 10) | (((argb >> 11) & 0x1F) << 5) | ((argb >> 3) & 0x1F)
+                                          : ((argb >> 28) << 12) | (((argb >> 20) & 0xF) << 8) | (((argb >> 12) & 0xF) << 4) | ((argb >> 4) & 0xF));
+                changed |= std::memcmp(row + x * 2, &v, 2) != 0;
                 memcpy(row + x * 2, &v, 2);
             }
         }
-    }
+        return changed;
+    };
+    // A part: only the tiles in it whose pixels changed (the sprite holds what was sent before). ViewSurface_c::UpdateTexture
+    // goes through every tile of the texture for each call: 0.3 ms for 1024 x 1024.
+    if (part && ForTiles(s.surface, r, [&](void* area, const RECT& tile) {
+            RECT a;
+            if (!IntersectRect(&a, &tile, &r) || !put(a))
+                return;
+            const Rect from{static_cast<float>(a.left), static_cast<float>(a.top), static_cast<float>(a.right - 1), static_cast<float>(a.bottom - 1)};
+            const Point to{static_cast<float>(a.left - tile.left), static_cast<float>(a.top - tile.top)};
+            AreaUpdate(area, s.sprite, &from, &to);
+        }))
+        return;
+    put(r);
     const Rect src{static_cast<float>(r.left), static_cast<float>(r.top), static_cast<float>(r.right - 1), static_cast<float>(r.bottom - 1)};
     const Point at{static_cast<float>(r.left), static_cast<float>(r.top)};
     SurfaceUpdate(s.surface, s.sprite, &src, &at);
@@ -848,6 +900,41 @@ std::vector<uint32_t> SkinProfile(int id)
     Log("[%s] skin image 0x%02X: %dx%d, format %d, %d colours across", g_who, id, w, h, format, static_cast<int>(rows.size()));
     ReleaseTexture(mgr, image);
     return rows;
+}
+
+Pixels SkinPixels(const char* name)
+{
+    Pixels out;
+    using IdInstanceFn = void*(__cdecl*)();
+    using GetIdFn = int(__thiscall*)(void* self, const char* name, bool);
+    static HMODULE afcm = GetModuleHandleA("AFCM.dll");
+    static const auto ids = afcm ? reinterpret_cast<IdInstanceFn>(GetProcAddress(afcm, "?GetInstance@DynamicID_t@@SAPAV1@XZ")) : nullptr;
+    static const auto getId = afcm ? reinterpret_cast<GetIdFn>(GetProcAddress(afcm, "?GetID@DynamicID_t@@QAEHPBD_N@Z")) : nullptr;
+    void* table = ids && getId ? ids() : nullptr;
+    const int id = table ? getId(table, name, true) : 0;
+    void* mgr = id > 0 && GuiResources && GuiTexture && ReleaseTexture && SpriteWidth && SpriteHeight ? GuiResources() : nullptr;
+    void* image = mgr ? GuiTexture(mgr, id, kSpriteFormatGui) : nullptr;
+    if (!image) {
+        Log("[%s] skin image %s (0x%X) couldn't be read", g_who, name, id);
+        return out;
+    }
+    const int w = SpriteWidth(image), h = SpriteHeight(image), stride = SpriteStride(image), bpp = SpriteBpp(image);
+    const int format = SpriteSurfaceFormat(image);
+    const uint8_t* data = SpriteData(image);
+    if (data && w > 0 && h > 0 && w <= 256 && h <= 256) {
+        out.w = w;
+        out.h = h;
+        out.argb.assign(static_cast<size_t>(w) * h, 0);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                uint32_t rgb;
+                float a;
+                if (DecodePixel(data + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * bpp, format, &rgb, &a))
+                    out.argb[static_cast<size_t>(y) * w + x] = (static_cast<uint32_t>(a * 255.0f + 0.5f) << 24) | rgb;
+            }
+    }
+    ReleaseTexture(mgr, image);
+    return out;
 }
 
 uint32_t SkinColour(int id, uint32_t fallback)

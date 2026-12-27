@@ -2,6 +2,33 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.40
+
+### Raid Frames (new)
+- **Your whole raid at a glance.** While you're in a raid, everyone is shown in a column per team, with their profession, health and nano. The leader's name is in gold, and anyone too far away for the game to know their health is grey.
+- **Click someone to target them.**
+- **Make the box the size you like.** Drag it to move it, or drag its corner to set the width. The teams fill the width, and the rest go on in rows below.
+- **For the raid leader:** drag someone to another team, or right-click them to make them leader or kick them.
+- On by default. **Alt+R** hides and shows them, and size and lock are in Options > Clarity > Raid Frames. Type `/raidframes test` for a made-up raid to place them with.
+
+### Minimap
+- **A new look: only lines.** It's square, with no frame and no background, so you see the world through it.
+- **It only shows indoors**, and it no longer replaces anything: the game's own map, map button and compass stay as they are.
+- **Rooms always have their full outline**, also around parts you can't reach. Those are a little dimmer.
+- A gold pointer at the edge shows the way to your mission.
+- The zoom buttons only show while the mouse is over the map.
+
+### Hotkeys (new)
+- **Alt+M** minimap, **Alt+R** raid frames, **Alt+D** damage meter, **Alt+F** friends. You can change them in `Clarity.ini`, under `[Interface]`.
+- **What you turn on or off is remembered** for each character. The damage meter and friends windows open again at login if you left them open.
+
+### Nameplates
+- **Drawn 3 to 5 times faster**, so there's no more hitch when a group comes into view or you switch targets. They look the same as before.
+- Modern plates show a character's new level as soon as they level up.
+
+### Buff Frame
+- A buff in its last second no longer jumps to the front of the row. It stays last until it's gone.
+
 ## 0.1.39
 
 ### Friends (new)

@@ -37,6 +37,11 @@ struct Canvas {
         p[3] = a + p[3] * (1.0f - a);
     }
 
+    static float Length(float x, float y) // (std::hypot is a slow call: 40 ms for one big panel, a pixel at a time)
+    {
+        return std::sqrt(x * x + y * y);
+    }
+
     // An antialiased rounded rectangle from (x0, y0) to (x1, y1) (exclusive, fractional), its colour
     // going from rgbTop to rgbBottom, cut off left of cx0 and right of cx1 (the filled part of a bar).
     void RoundRect(float x0, float y0, float x1, float y1, float radius, uint32_t rgbTop, uint32_t rgbBottom, float alpha,
@@ -47,16 +52,34 @@ struct Canvas {
             return;
         const float mx = x0 + hx, my = y0 + hy;
         const float r = std::min(radius, std::min(hx, hy));
-        for (int y = static_cast<int>(std::floor(y0)); y < static_cast<int>(std::ceil(y1)); ++y) {
+        const int left = std::max(0, static_cast<int>(std::floor(std::max(x0, cx0)))), right = std::min(w, static_cast<int>(std::ceil(std::min(x1, cx1))));
+        const int top = std::max(0, static_cast<int>(std::floor(y0))), bottom = std::min(h, static_cast<int>(std::ceil(y1)));
+        for (int y = top; y < bottom; ++y) {
             const float cy = y + 0.5f;
             const float t = std::clamp((cy - y0) / (y1 - y0), 0.0f, 1.0f);
             const uint32_t rgb = profile && !profile->empty()
                                      ? ProfileAt(*profile, (y - y0) / (y1 - y0), (y + 1 - y0) / (y1 - y0))
                                      : Mix(rgbTop, rgbBottom, t);
-            for (int x = static_cast<int>(std::floor(std::max(x0, cx0))); x < static_cast<int>(std::ceil(std::min(x1, cx1))); ++x) {
+            // Its middle, a pixel clear of the corners and edges: all covered, one colour a row.
+            const bool inner = std::fabs(cy - my) < hy - 1.0f;
+            const float in = std::fabs(cy - my) < hy - r - 1.0f ? 1.0f : r + 1.0f;
+            const int solidFrom = inner ? static_cast<int>(std::ceil(std::max(x0 + in, cx0))) : right;
+            const int solidTo = inner ? static_cast<int>(std::floor(std::min(x1 - in, cx1))) : right;
+            for (int x = left; x < right; ++x) {
+                if (x >= solidFrom && x < solidTo) {
+                    const int end = std::min(solidTo, right);
+                    const float a = std::min(alpha, 1.0f), keep = 1.0f - a;
+                    const float add[4] = {((rgb >> 16) & 0xFF) / 255.0f * a, ((rgb >> 8) & 0xFF) / 255.0f * a, (rgb & 0xFF) / 255.0f * a, a};
+                    float* p = &px[(static_cast<size_t>(y) * w + x) * 4];
+                    for (; a > 0.0f && x < end; ++x, p += 4)
+                        for (int i = 0; i < 4; ++i)
+                            p[i] = add[i] + p[i] * keep;
+                    x = end - 1;
+                    continue;
+                }
                 const float cx = x + 0.5f;
                 const float qx = std::fabs(cx - mx) - (hx - r), qy = std::fabs(cy - my) - (hy - r);
-                const float d = std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - r;
+                const float d = Length(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - r;
                 const float cover = std::clamp(0.5f - d, 0.0f, 1.0f);
                 const float horiz = std::clamp(std::min(x + 1.0f, cx1) - std::max(static_cast<float>(x), cx0), 0.0f, 1.0f);
                 Blend(x, y, rgb, alpha * cover * horiz);
@@ -121,7 +144,7 @@ struct Canvas {
                     const auto& a = pts[i];
                     const auto& b = pts[(i + 1) % pts.size()];
                     const float ex = b.first - a.first, ey = b.second - a.second;
-                    const float len = std::hypot(ex, ey);
+                    const float len = Length(ex, ey);
                     if (len <= 0.0f)
                         continue;
                     // Outward normal: right of the edge for a clockwise (on screen) polygon.
@@ -138,13 +161,13 @@ struct Canvas {
     {
         const float r = width * 0.5f;
         const float dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
-        for (int y = std::max(0, static_cast<int>(std::floor(std::min(y0, y1) - r)) - 1);
-             y < std::min(h, static_cast<int>(std::ceil(std::max(y0, y1) + r)) + 1); ++y) {
-            for (int x = std::max(0, static_cast<int>(std::floor(std::min(x0, x1) - r)) - 1);
-                 x < std::min(w, static_cast<int>(std::ceil(std::max(x0, x1) + r)) + 1); ++x) {
+        const int left = std::max(0, static_cast<int>(std::floor(std::min(x0, x1) - r)) - 1), right = std::min(w, static_cast<int>(std::ceil(std::max(x0, x1) + r)) + 1);
+        const int top = std::max(0, static_cast<int>(std::floor(std::min(y0, y1) - r)) - 1), bottom = std::min(h, static_cast<int>(std::ceil(std::max(y0, y1) + r)) + 1);
+        for (int y = top; y < bottom; ++y) {
+            for (int x = left; x < right; ++x) {
                 const float qx = x + 0.5f - x0, qy = y + 0.5f - y0;
                 const float t = len2 > 0.0f ? std::clamp((qx * dx + qy * dy) / len2, 0.0f, 1.0f) : 0.0f;
-                const float d = std::hypot(qx - t * dx, qy - t * dy);
+                const float d = Length(qx - t * dx, qy - t * dy);
                 Blend(x, y, rgb, alpha * std::clamp(r + 0.5f - d, 0.0f, 1.0f));
             }
         }

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 
+#include <emmintrin.h>
+
 namespace prk::raster {
 
 bool Font::Create(const wchar_t* face, int emPx, int weight)
@@ -66,13 +68,19 @@ Mask Rasterize(const Font& font, const wchar_t* s, int len, int x, int y, int w,
 
     const auto* px = static_cast<const uint32_t*>(bits);
     const float norm = 1.0f / (255.0f * kSuper * kSuper);
+    static_assert(kSuper == 4); // (a pixel's four samples of a row at once)
+    const __m128i low = _mm_set1_epi32(0xFF), none = _mm_setzero_si128();
     for (int yy = 0; yy < h; ++yy) {
+        const uint32_t* row = px + static_cast<size_t>(yy) * kSuper * W;
         for (int xx = 0; xx < w; ++xx) {
-            unsigned sum = 0;
-            for (int sy = 0; sy < kSuper; ++sy)
-                for (int sx = 0; sx < kSuper; ++sx)
-                    sum += px[(yy * kSuper + sy) * W + xx * kSuper + sx] & 0xFF;
-            m.a[yy * w + xx] = static_cast<float>(sum) * norm;
+            __m128i sum = none;
+            for (int sy = 0; sy < kSuper; ++sy) {
+                const __m128i four = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + static_cast<size_t>(sy) * W + xx * kSuper));
+                sum = _mm_add_epi32(sum, _mm_sad_epu8(_mm_and_si128(four, low), none));
+            }
+            const int total = _mm_cvtsi128_si32(sum) + _mm_cvtsi128_si32(_mm_srli_si128(sum, 8));
+            if (total)
+                m.a[static_cast<size_t>(yy) * w + xx] = static_cast<float>(total) * norm;
         }
     }
     SelectObject(font.dc, old);
@@ -80,6 +88,27 @@ Mask Rasterize(const Font& font, const wchar_t* s, int len, int x, int y, int w,
     return m;
 }
 
+namespace {
+
+// The part of a row that isn't 0: [from, to), empty if from >= to. Most of a text's or a frame's mask is empty.
+struct Span {
+    int from = 0, to = 0;
+};
+
+Span SpanOf(const float* row, int w)
+{
+    Span s{0, w};
+    while (s.from < w && row[s.from] == 0.0f)
+        ++s.from;
+    while (s.to > s.from && row[s.to - 1] == 0.0f)
+        --s.to;
+    return s;
+}
+
+} // namespace
+
+// Every pixel is the most of its neighbours' coverage by the disc's weight there. Done a neighbour at a time for whole
+// rows, four pixels at once, and only where there is something: a pixel at a time it was most of a nameplate's 10-25 ms.
 Mask Dilate(const Mask& c, int radius)
 {
     Mask o = c;
@@ -98,11 +127,22 @@ Mask Dilate(const Mask& c, int radius)
         }
     }
     for (int y = 0; y < c.h; ++y) {
-        for (int x = 0; x < c.w; ++x) {
-            float v = 0.0f;
-            for (const Tap& t : taps)
-                v = std::max(v, c.At(x + t.dx, y + t.dy) * t.w);
-            o.a[y * c.w + x] = v;
+        const float* from = c.a.data() + static_cast<size_t>(y) * c.w;
+        const Span s = SpanOf(from, c.w);
+        if (s.from >= s.to)
+            continue;
+        for (const Tap& t : taps) {
+            const int ty = y + t.dy;
+            if (ty < 0 || ty >= c.h)
+                continue;
+            const int end = std::min(s.to, c.w - t.dx);
+            int x = std::max(s.from, -t.dx);
+            float* to = o.a.data() + static_cast<size_t>(ty) * c.w + t.dx;
+            const __m128 w = _mm_set1_ps(t.w);
+            for (; x + 4 <= end; x += 4)
+                _mm_storeu_ps(to + x, _mm_max_ps(_mm_loadu_ps(to + x), _mm_mul_ps(_mm_loadu_ps(from + x), w)));
+            for (; x < end; ++x)
+                to[x] = std::max(to[x], from[x] * t.w);
         }
     }
     return o;
@@ -110,24 +150,63 @@ Mask Dilate(const Mask& c, int radius)
 
 Mask Shadow(const Mask& o, int offset, int blur)
 {
-    Mask s = o;
-    for (int y = 0; y < o.h; ++y)
-        for (int x = 0; x < o.w; ++x)
-            s.a[y * o.w + x] = o.At(x - offset, y - offset);
-    for (int pass = 0; pass < 2 && blur > 0; ++pass) {
-        Mask t = s;
-        const float n = 1.0f / (2 * blur + 1);
-        for (int y = 0; y < s.h; ++y) {
-            for (int x = 0; x < s.w; ++x) {
-                float v = 0.0f;
-                for (int k = -blur; k <= blur; ++k)
-                    v += pass == 0 ? s.At(x + k, y) : s.At(x, y + k);
-                t.a[y * s.w + x] = v * n;
-            }
-        }
-        s = t;
+    Mask s(o.w, o.h);
+    std::vector<uint8_t> used(o.h); // rows with anything in them
+    for (int y = std::max(0, offset); y < std::min(o.h, o.h + offset); ++y) {
+        const float* from = o.a.data() + static_cast<size_t>(y - offset) * o.w;
+        const Span sp = SpanOf(from, o.w);
+        const int x0 = std::max(sp.from, -offset), x1 = std::min(sp.to, o.w - offset);
+        if (x0 >= x1)
+            continue;
+        std::copy(from + x0, from + x1, s.a.data() + static_cast<size_t>(y) * o.w + offset + x0);
+        used[y] = 1;
     }
-    return s;
+    if (blur <= 0)
+        return s;
+    const float n = 1.0f / (2 * blur + 1);
+    const __m128 n4 = _mm_set1_ps(n);
+    // Along the rows, each with `blur` clear pixels at both ends.
+    std::vector<float> row(static_cast<size_t>(o.w) + 2 * blur);
+    for (int y = 0; y < s.h; ++y) {
+        if (!used[y])
+            continue;
+        float* to = s.a.data() + static_cast<size_t>(y) * s.w;
+        std::copy(to, to + s.w, row.data() + blur);
+        int x = 0;
+        for (; x + 4 <= s.w; x += 4) {
+            __m128 v = _mm_setzero_ps();
+            for (int k = 0; k <= 2 * blur; ++k)
+                v = _mm_add_ps(v, _mm_loadu_ps(row.data() + x + k));
+            _mm_storeu_ps(to + x, _mm_mul_ps(v, n4));
+        }
+        for (; x < s.w; ++x) {
+            float v = 0.0f;
+            for (int k = 0; k <= 2 * blur; ++k)
+                v += row[x + k];
+            to[x] = v * n;
+        }
+    }
+    // Down the columns.
+    Mask t(s.w, s.h);
+    for (int y = 0; y < s.h; ++y) {
+        float* to = t.a.data() + static_cast<size_t>(y) * s.w;
+        bool any = false;
+        for (int j = std::max(0, y - blur); j <= std::min(s.h - 1, y + blur); ++j) {
+            if (!used[j])
+                continue;
+            any = true;
+            const float* from = s.a.data() + static_cast<size_t>(j) * s.w;
+            int x = 0;
+            for (; x + 4 <= s.w; x += 4)
+                _mm_storeu_ps(to + x, _mm_add_ps(_mm_loadu_ps(to + x), _mm_loadu_ps(from + x)));
+            for (; x < s.w; ++x)
+                to[x] += from[x];
+        }
+        if (any)
+            for (int x = 0; x < s.w; ++x)
+                to[x] *= n;
+    }
+    return t;
 }
 
 } // namespace prk::raster

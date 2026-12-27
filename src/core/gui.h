@@ -107,6 +107,14 @@ std::vector<uint32_t> SkinProfile(int id);
 // overlay's tint). `fallback` if it can't be read.
 uint32_t SkinColour(int id, uint32_t fallback);
 
+// A skin image's pixels, straight ARGB, to paint with. By name ("GFX_GUI_ICON_PROFESSION_1"): the game gives the names
+// their numbers when it starts (AFCM's DynamicID_t). Empty if it can't be read. Only for a name the game has.
+struct Pixels {
+    int w = 0, h = 0;
+    std::vector<uint32_t> argb;
+};
+Pixels SkinPixels(const char* name);
+
 // The game's info window on a URL, as its own links and menus open it: "itemid://<type>/<instance>" shows
 // an item's or a nano's description (InfoViewModule_c::ShowURL). False if the game's function is missing.
 bool ShowInfoUrl(const std::string& url);

@@ -44,10 +44,16 @@ struct TeamList { // std::vector<TeamEntry_t*>
     uint8_t** first;
     uint8_t** last;
 };
-constexpr int kEntryName = 0x00, kEntryId = 0x1C, kEntryProfession = 0x2C; // TeamEntry_t: a std::string, an Identity, an int (GUI 0x10102610)
+constexpr int kEntryName = 0x00, kEntryId = 0x1C, kEntryLevel = 0x2A, kEntryProfession = 0x2C; // TeamEntry_t: a std::string, an Identity, a uint16, an int (GUI 0x10102610)
 constexpr int kRaidTeams = 6;
 const TeamList*(__thiscall* g_teamList)(void* self, int team); // one of the raid's teams; without a raid, yours; null: no team
 bool(__thiscall* g_inRaid)(void* self);
+bool(__thiscall* g_isLeader)(void* self, const game::Identity& id);
+bool(__thiscall* g_inTree)(const void* self, const game::Identity& id);
+void(__thiscall* g_moveMember)(void* self, const game::Identity& id, int team);
+void(__thiscall* g_makeLeader)(void* self, const game::Identity& id);
+void(__thiscall* g_kick)(void* self, const game::Identity& id);
+constexpr int kInputConfigSelf = 0xD8; // InputConfig_t: your character's Identity
 using VicinityListFn = void(__thiscall*)(const void* playfield, void* vector, const game::Vec3& pos, float radius, uint32_t type);
 VicinityListFn g_vicinityList;
 GetPosFn g_getPos;
@@ -116,6 +122,11 @@ bool Init()
     Resolve(g_teamList, "Interfaces.dll",
             "?N3Msg_GetTeamMemberList@N3InterfaceModule_t@@QAEPAV?$vector@PAVTeamEntry_t@@V?$allocator@PAVTeamEntry_t@@@std@@@std@@H@Z");
     Resolve(g_inRaid, "Interfaces.dll", "?N3Msg_IsInRaidTeam@N3InterfaceModule_t@@QAE_NXZ");
+    Resolve(g_isLeader, "Interfaces.dll", "?N3Msg_IsTeamLeader@N3InterfaceModule_t@@QAE_NABVIdentity_t@@@Z");
+    Resolve(g_moveMember, "Interfaces.dll", "?N3Msg_MoveRaidMember@N3InterfaceModule_t@@QAEXABVIdentity_t@@H@Z");
+    Resolve(g_makeLeader, "Interfaces.dll", "?N3Msg_TransferTeamLeadership@N3InterfaceModule_t@@QAEXABVIdentity_t@@@Z");
+    Resolve(g_kick, "Interfaces.dll", "?N3Msg_KickTeamMember@N3InterfaceModule_t@@QAEXABVIdentity_t@@@Z");
+    Resolve(g_inTree, "Interfaces.dll", "?N3Msg_isDynelInTree@N3InterfaceModule_t@@QBE_NABVIdentity_t@@@Z");
     Resolve(g_targetTarget, "Interfaces.dll", "?N3Msg_GetTargetTarget@N3InterfaceModule_t@@QAE?AVIdentity_t@@AAV2@@Z");
     Resolve(g_vicinityList, "N3.dll",
             "?GetVicinityDynelList@n3Playfield_t@@QBEXAAV?$vector@PAVn3Dynel_t@@V?$allocator@PAVn3Dynel_t@@@std@@@std@@ABVVector3_t@@MW4TypeID_e@@@Z");
@@ -316,6 +327,57 @@ bool InMyTeam(uint32_t instance, std::string* name, int* profession)
         }
     }
     return false;
+}
+
+std::vector<RaidMember> Raid()
+{
+    std::vector<RaidMember> out;
+    void* m = Module();
+    if (!m || !g_teamList || !g_inRaid || !g_inTree || !g_inRaid(m))
+        return out;
+    for (int i = 0; i < kRaidTeams; ++i) {
+        const TeamList* list = g_teamList(m, i);
+        for (uint8_t** p = list ? list->first : nullptr; p && p != list->last; ++p) {
+            if (!*p)
+                continue;
+            RaidMember r;
+            r.id = *reinterpret_cast<const game::Identity*>(*p + kEntryId);
+            const auto* s = reinterpret_cast<const GameString*>(*p + kEntryName);
+            r.name.assign(s->c_str(), s->size);
+            r.team = i;
+            r.level = *reinterpret_cast<const uint16_t*>(*p + kEntryLevel);
+            r.profession = *reinterpret_cast<const int*>(*p + kEntryProfession);
+            r.leader = g_isLeader && g_isLeader(m, r.id);
+            r.inRange = g_inTree(m, r.id);
+            out.push_back(std::move(r));
+        }
+    }
+    return out;
+}
+
+bool LeadsRaid()
+{
+    void* m = Module();
+    const auto* ic = g_inputConfig ? static_cast<const uint8_t*>(g_inputConfig()) : nullptr;
+    return m && ic && g_inRaid && g_isLeader && g_inRaid(m) && g_isLeader(m, *reinterpret_cast<const game::Identity*>(ic + kInputConfigSelf));
+}
+
+void MoveRaidMember(const game::Identity& id, int team)
+{
+    if (void* m = Module(); m && g_moveMember && team >= 0 && team < kRaidTeams)
+        g_moveMember(m, id, team);
+}
+
+void MakeLeader(const game::Identity& id)
+{
+    if (void* m = Module(); m && g_makeLeader)
+        g_makeLeader(m, id);
+}
+
+void KickMember(const game::Identity& id)
+{
+    if (void* m = Module(); m && g_kick)
+        g_kick(m, id);
 }
 
 uint32_t ColorOf(int colorCode)

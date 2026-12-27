@@ -9,6 +9,7 @@
 #include "../../src/features/actionbars/ab_paint.h"
 #include "../../src/features/buffs/buff_paint.h"
 #include "../../src/features/minimap/mm_rooms.h"
+#include "../../src/features/raidframes/rf_paint.h"
 #include "../../src/features/missionmap/mm_list.h"
 #include "../../src/features/missionmap/mm_marker.h"
 #include "../../src/features/mishroll/mr_paint.h"
@@ -685,8 +686,8 @@ void LootScene(const std::wstring& path)
 }
 
 // A made-up mission on the minimap, its rooms walled: the floor you came in on (down is onward, back is out), then the
-// last one (no lift further down: the boss's is onward, back is up) (the colours and
-// widths of minimap.cpp).
+// last one (no lift further down: the boss's is onward, back is up), as lines over the world. Some of two rooms is rock:
+// their outline goes round it, dimmer (the colours and widths of minimap.cpp).
 void DungeonScene(const std::wstring& path)
 {
     namespace mr = prk::minimap::rooms;
@@ -718,7 +719,18 @@ void DungeonScene(const std::wstring& path)
         room(8, 24, 28, {"#######", "#######", "##.....", "##....."}),
     };
     const std::vector<mr::Door> doors = {{{15, 4}, 0}, {{33, 4}, 0}, {{8, 19}, 0}, {{28, 19}, 0}, {{0, 11}, 0}, {{40, 25}, 0}, {{15, 28}, 0}, {{27, 28}, 0}};
-    mr::Plan plan;
+    mr::Plan edges, plan; // (the rooms' own outlines; the walls round where one can walk)
+    edges.Build(list, doors);
+    auto rock = [&](size_t k, int i0, int j0, int i1, int j1) {
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i)
+                list[k].tiles[static_cast<size_t>(j) * list[k].w + i] = 0;
+    };
+    rock(3, 0, 0, 2, 1);
+    rock(3, 6, 4, 9, 4);
+    rock(8, 0, 2, 1, 3);
+    rock(5, 0, 0, 0, 5);
+    rock(4, 5, 0, 5, 1);
     plan.Build(list, doors);
     mr::Trip trip;
     trip.entered = true;
@@ -726,10 +738,10 @@ void DungeonScene(const std::wstring& path)
     const std::vector<mr::LiftAt> floors[2] = {{{mr::LiftKind::Down, {46, 27}, 0}}, {{mr::LiftKind::Boss, {-6, 14}, 0}, {mr::LiftKind::Up, {46, 27}, 0}}};
     const mr::Pos me{36, 10};
     mr::Learn(&trip, floors[0]);
-    constexpr float r = 120.0f, ppm = 4.0f;
-    constexpr int side = 270;
+    constexpr float ppm = 3.4f;
+    constexpr int side = 240, pad = 16;
     Canvas c;
-    c.Reset(side * 2, side);
+    c.Reset(side * 2 + pad * 3, side + pad * 2);
     Backdrop(c);
     const mr::Pos mid{22, 16};
     for (int n = 0; n < 2; ++n) {
@@ -738,18 +750,15 @@ void DungeonScene(const std::wstring& path)
         const float cx = side * 0.5f, cy = side * 0.5f;
         auto X = [&](mr::Pos p) { return cx + (p.x - mid.x) * ppm; };
         auto Y = [&](mr::Pos p) { return cy - (p.z - mid.z) * ppm; };
-        m.RoundRect(0, 0, side, side, 0, 0x000000, 0x000000, 1.0f);
-        for (size_t k = 0; k < list.size(); ++k)
-            for (int j = 0; j < list[k].h; ++j)
-                for (int i = 0; i < list[k].w; ++i)
-                    if (list[k].tiles[static_cast<size_t>(j) * list[k].w + i]) {
-                        const mr::Pos p{list[k].origin.x + 2.0f * i, list[k].origin.z + 2.0f * j};
-                        const uint32_t v = 0x3A + ((i * 7 + j * 13) % 5) * 3;
-                        m.RoundRect(X(p) - ppm, Y(p) - ppm, X(p) + ppm, Y(p) + ppm, 0, v << 16 | v << 8 | (v + 6), v << 16 | v << 8 | (v + 6), 1.0f);
-                    }
-        for (size_t k = 0; k < list.size(); ++k)
-            for (const mr::Wall& w : plan.Walls(k))
-                m.Line(X(w.a), Y(w.a), X(w.b), Y(w.b), 1.5f, 0xC4CCD2, 0.9f);
+        auto lines = [&](const mr::Plan& p, float width, uint32_t rgb) {
+            for (size_t k = 0; k < list.size(); ++k)
+                for (const mr::Wall& w : p.Walls(k))
+                    m.Line(X(w.a), Y(w.a), X(w.b), Y(w.b), width, rgb, 1.0f);
+        };
+        lines(edges, 3.5f, 0x0C0E10);
+        lines(plan, 3.5f, 0x0C0E10);
+        lines(edges, 1.5f, 0x8A949C);
+        lines(plan, 1.5f, 0xD6DDE2);
         trip.entryFloor = n ? -1 : 0; // (the second picture is another floor)
         std::vector<mr::Pos> goals[2];
         mr::GoalsOn(trip, floors[n], 0, &goals[0], &goals[1]);
@@ -758,8 +767,9 @@ void DungeonScene(const std::wstring& path)
             plan.Route(plan.Reach(0, goals[way]), me, &found);
             for (const mr::Pos& p : found)
                 l.push_back({X(p), Y(p)});
-            for (const mr::Wall& d : mr::Dashes(l, mr::kDashOnPx, mr::kDashOffPx))
-                m.Line(d.a.x, d.a.z, d.b.x, d.b.z, mr::kDashWidthPx, way ? mr::kBackRgb : mr::kOnwardRgb, 1.0f);
+            for (int edge = 1; edge >= 0; --edge)
+                for (const mr::Wall& d : mr::Dashes(l, mr::kDashOnPx, mr::kDashOffPx))
+                    m.Line(d.a.x, d.a.z, d.b.x, d.b.z, mr::kDashWidthPx + 2.0f * edge, edge ? 0x0C0E10 : way ? mr::kBackRgb : mr::kOnwardRgb, 1.0f);
         }
         std::vector<mr::LiftAt> marks = floors[n];
         if (!n)
@@ -776,15 +786,101 @@ void DungeonScene(const std::wstring& path)
             const float dx = static_cast<float>((k + 5) % 9 % 3 - 1), dy = static_cast<float>((k + 5) % 9 / 3 - 1); // (0, 0) last
             m.Polygon({{X(me) + dx, Y(me) - 5 + dy}, {X(me) + 4 + dx, Y(me) + 4 + dy}, {X(me) - 4 + dx, Y(me) + 4 + dy}}, k == 8 ? 0xFFECAA : 0x000000, 1.0f);
         }
-        for (int y = 0; y < side; ++y)
-            for (int x = 0; x < side; ++x) {
-                const float d = std::hypot(x + 0.5f - cx, y + 0.5f - cy);
-                const float* p = &m.px[(static_cast<size_t>(y) * side + x) * 4];
-                auto b = [&](int k) { return static_cast<uint32_t>(std::clamp(p[k], 0.0f, 1.0f) * 255.0f + 0.5f); };
-                c.Blend(n * side + x, y, b(0) << 16 | b(1) << 8 | b(2), std::clamp(r + 0.5f - d, 0.0f, 1.0f));
-                c.Blend(n * side + x, y, 0x3C4248, std::clamp(d - r - 1.5f, 0.0f, 1.0f) * std::clamp(r + 9.5f - d, 0.0f, 1.0f));
-            }
+        c.Paste(m, pad + n * (side + pad), pad);
     }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
+// The raid frames: a full raid (hurt, out of nano, dead, out of range, one targeted), in its box at three widths, then two teams locked.
+void RaidScene(const std::wstring& path)
+{
+    namespace rp = prk::raidframes::paint;
+    static rp::Icon icons[16];
+    for (int i = 1; i <= 15; ++i) {
+        Image im;
+        if (i != 13 && !g_iconDir.empty() && LoadPng(g_iconDir + L"\\GFX_GUI_ICON_PROFESSION_" + std::to_wstring(i) + L".png", &im))
+            icons[i] = rp::Icon{im.w, im.h, im.argb};
+    }
+    const wchar_t* names[36] = {L"Goalkeeper", L"Sarky", L"Virtuelle", L"Megavoltz", L"Goldbeam", L"Needle", L"Jimmy", L"Raldor", L"Amaran",
+                                L"Hartdir", L"Gruikess", L"Danameless", L"Twistex", L"Mindbug", L"Pollux", L"Kobe", L"Wagyu", L"Nardil",
+                                L"Shadyliu", L"Ykonachei", L"Nusteh", L"Anarchistdoc", L"Fixxer", L"Trox", L"Solitus", L"Opifex", L"Nanomage",
+                                L"Atrox", L"Leetmaster", L"Notumking", L"Clondyke", L"Omnidoc", L"Rubikite", L"Borealis", L"Tiredsoldier", L"Zern"};
+    const int professions[14] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15};
+    std::vector<rp::Team> raid;
+    for (int t = 0; t < 6; ++t) {
+        rp::Team team{t, {}};
+        for (int i = 0; i < (t == 5 ? 4 : 6); ++i) {
+            const int n = t * 6 + i;
+            rp::Member m;
+            m.name = names[n];
+            const rp::Icon& icon = icons[professions[(n * 5) % 14]];
+            m.icon = icon.w ? &icon : nullptr;
+            m.health = n % 3 == 0 ? 1.0f : 1.0f - (n * 37 % 88) / 100.0f;
+            m.nano = n % 4 == 0 ? 1.0f : 1.0f - (n * 29 % 90) / 100.0f;
+            m.leader = n == 0;
+            m.inRange = n % 8 != 6;
+            m.dead = n == 16;
+            m.target = n == 8;
+            team.members.push_back(m);
+        }
+        raid.push_back(team);
+    }
+    // drop: Needle (team 1) is being dragged, over that team.
+    auto draw = [](std::vector<rp::Team> teams, int width, float scale, bool locked, int drop = -1) {
+        rp::EnsureFonts(scale);
+        std::vector<int> sizes;
+        for (const rp::Team& t : teams)
+            sizes.push_back(static_cast<int>(t.members.size()) + (drop >= 0 && t.members.size() < rp::kPerTeam ? 1 : 0));
+        if (drop >= 0)
+            teams[0].members[5].lifted = true;
+        const rp::Layout l = rp::Fit(sizes, width, 1024, 1000, scale, locked);
+        Canvas f;
+        f.Reset(l.w, l.h);
+        if (!locked)
+            rp::PaintBox(f, l, scale);
+        for (size_t t = 0; t < teams.size(); ++t) {
+            const bool over = teams[t].number == drop, room = teams[t].members.size() < rp::kPerTeam;
+            rp::PaintHeading(f, l.teams[t], teams[t].number, scale, !over ? rp::Heading::Normal : room ? rp::Heading::Lit : rp::Heading::Full);
+            if (drop >= 0 && room)
+                rp::PaintSlot(f, rp::CellRect(l, static_cast<int>(t), static_cast<int>(teams[t].members.size()), scale), over, scale);
+            for (size_t i = 0; i < teams[t].members.size(); ++i)
+                rp::PaintCell(f, rp::CellRect(l, static_cast<int>(t), static_cast<int>(i), scale), teams[t].members[i], scale);
+        }
+        return f;
+    };
+    // The box at three widths (unlocked), then locked: two teams in the widest.
+    const Canvas wide = draw(raid, rp::DefaultWidth(1.0f), 1.0f, false), mid = draw(raid, 400, 1.0f, false), slim = draw(raid, 230, 1.0f, false);
+    const Canvas two = draw(std::vector<rp::Team>(raid.begin(), raid.begin() + 2), rp::DefaultWidth(1.0f), 1.0f, true);
+    // A member dragged from team 1 to team 6, over a full team, and the leader's right-click menu.
+    std::vector<rp::Team> some{raid[0], raid[1], raid[5], rp::Team{2, {}}};
+    const Canvas drag = draw(some, 440, 1.0f, false, 5), full = draw(some, 440, 1.0f, false, 1);
+    Canvas carried, menu;
+    carried.Reset(104, 32);
+    rp::PaintCell(carried, RECT{0, 0, 104, 32}, raid[0].members[5], 1.0f);
+    const std::vector<std::wstring> entries{L"Make Sarky leader", L"Kick Sarky"};
+    menu.Reset(rp::MenuWidth(entries, 1.0f), rp::MenuHeight(2, 1.0f));
+    rp::PaintMenu(menu, entries, 0, 1.0f);
+    Canvas d;
+    d.Reset(drag.w + full.w + menu.w + 64, drag.h + 32);
+    Backdrop(d);
+    d.Paste(drag, 16, 16);
+    d.Paste(carried, 290, 170);
+    d.Paste(full, drag.w + 32, 16);
+    d.Paste(carried, drag.w + 170, 120);
+    d.Paste(menu, drag.w + full.w + 48, 40);
+    if (SavePng(d, path.substr(0, path.size() - 4) + L"_leader.png"))
+        wprintf(L"raid_frames_leader.png\n");
+    const int pad = 16;
+    Canvas c;
+    c.Reset(wide.w + slim.w + 3 * pad, std::max(wide.h + mid.h + pad, slim.h) + 2 * pad);
+    Backdrop(c);
+    c.Paste(wide, pad, pad);
+    c.Paste(mid, pad, wide.h + 2 * pad);
+    c.Paste(two, mid.w + 2 * pad, wide.h + 2 * pad);
+    c.Paste(slim, wide.w + 2 * pad, pad);
     if (!SavePng(c, path))
         fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
     else
@@ -1122,7 +1218,8 @@ void MenuScene(const std::wstring& path)
         {L"Nameplates", L"Framed names, health bars on your targets", true},
         {L"Frames", L"Your health and nano, fight target and nano target", true},
         {L"Timer Bars Locked", L"The game's timer bars stay where you put them", true},
-        {L"Minimap", L"A round map in place of the compass", false},
+        {L"Minimap", L"Indoors: walls, lifts and the way on  (Alt+M)", true},
+        {L"Raid Frames", L"In a raid: everyone's health and nano, click to target  (Alt+R)", true},
         {L"Action Bars", L"The shortcut bars in one frame, with keys and XP", false},
         {L"Buff Frame", L"Buffs and debuffs with the time left", false},
         {L"Missing Buff Alert", L"Icons for nano lines you're missing", true},
@@ -1216,6 +1313,7 @@ int wmain(int argc, wchar_t** argv)
     LootScene(dir + L"\\lootroll.png");
     MenuScene(dir + L"\\clarity_menu.png");
     DungeonScene(dir + L"\\minimap_dungeon.png");
+    RaidScene(dir + L"\\raid_frames.png");
     MeterScene(dir + L"\\damage_meter.png");
     PostScene(dir + L"\\damage_meter_post.png");
     FriendsScene(dir + L"\\friends.png");

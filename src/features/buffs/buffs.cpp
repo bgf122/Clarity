@@ -44,6 +44,8 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace prk::buffs {
@@ -136,9 +138,19 @@ struct Nano {
     bool rdbIcon = false; // icon is an RDB icon id (else the GUI image kDefaultIcon)
 };
 
+uint64_t Key(const game::Identity& id)
+{
+    return (static_cast<uint64_t>(id.type) << 32) | id.instance;
+}
+
+// The nanos that had time left when last read. The game counts in whole seconds and never below 0, so one in its last
+// second (and until the server takes it away) has 0 left, as one with no end always has.
+std::unordered_set<uint64_t> g_counting;
+
 // Your nanos, as the NCU window lists them.
 std::vector<Nano> ReadNanos()
 {
+    const std::unordered_set<uint64_t> before = std::exchange(g_counting, {});
     std::vector<Nano> out;
     void* n3 = N3Instance ? N3Instance() : nullptr;
     void* list = n3 ? NanoList(n3) : nullptr;
@@ -159,17 +171,16 @@ std::vector<Nano> ReadNanos()
                                                       : kFriendly;
         n.left = BuffLeft(n3, n.id, kYou);
         n.total = BuffTotal(n3, n.id, kYou);
+        if (n.left <= 0 && before.count(Key(n.id)))
+            n.left = 1; // about to end: still the last in the row, "0s"
+        if (n.left > 0)
+            g_counting.insert(Key(n.id));
         const int icon = n3::GetSkill(n.id, kStatIcon);
         n.rdbIcon = icon != n3::kNoValue && icon != 0 && icon != -1;
         n.icon = n.rdbIcon ? icon : kDefaultIcon;
         out.push_back(n);
     }
     return out;
-}
-
-uint64_t Key(const game::Identity& id)
-{
-    return (static_cast<uint64_t>(id.type) << 32) | id.instance;
 }
 
 // The NCU window's hover text: the kind, the NCU it takes, the time left and what it modifies.

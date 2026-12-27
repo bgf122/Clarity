@@ -291,6 +291,9 @@ void Click(int hit)
 
 // --- the command, the timer and the mouse ----------------------------------------------------------------------
 
+bool g_ready = false; // the window can be made
+dock::Kept g_kept{L"DamageMeter", &Alive, &Open, [] { dock::Close(g_win.win); }};
+
 bool OnCommand(const char* line)
 {
     std::string cmd(line);
@@ -304,10 +307,7 @@ bool OnCommand(const char* line)
     }
     if (cmd.substr(0, cmd.find(' ')) != "/dd")
         return false;
-    if (Alive())
-        dock::Close(g_win.win);
-    else
-        Open();
+    Toggle();
     return true;
 }
 
@@ -326,6 +326,7 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
             return false;
         if (!g_post.empty() && gui::InGame() && GetTickCount() - g_postAt >= kPageEveryMs)
             SayNext();
+        dock::Tick(g_kept);
         // New numbers twice a second at most; a new size at once.
         if (Alive() && gui::InGame() && (g_win.version == g_data.version || GetTickCount() - g_win.paintedAt >= kPaintEveryMs))
             Paint();
@@ -421,12 +422,19 @@ void OnCombat(int event, uint8_t* target, int amount, uint8_t* attacker, const c
     g_data.Add(hit, GetTickCount(), [&] { return Wide(name); }, [&] { return hit.target ? Wide(n3::Name(on)) : std::wstring(); });
 }
 
+void Toggle()
+{
+    if (g_ready)
+        dock::Toggle(g_kept);
+}
+
 bool Install()
 {
     if (!gui::Init("meter") || !dock::Init("meter") || !chat::Init() || !n3::Init() || !dp::EnsureFonts()) {
         Log("[meter] disabled");
         return false;
     }
+    g_ready = true;
     chat::AddCommandHandler(&OnCommand);
     wndproc::Add(&OnMessage, "damage meter");
     Log("[meter] ready: /dd");

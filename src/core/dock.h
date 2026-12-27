@@ -30,6 +30,22 @@ void* GameWindow(Window& w); // the window it's in (null if none)
 void Front(Window& w);       // shown and in front
 void Close(Window& w);       // as its close button (the game deletes it)
 
+// A window left open is open again the next time that character is in: [section] Shown in the character's Clarity.ini,
+// written when it's opened or closed by the player (its command, its key, its X), not when the game takes every window
+// away (logging out).
+struct Kept {
+    const wchar_t* section;
+    bool (*alive)();
+    void (*open)();
+    void (*close)();
+    int epoch = -1;         // the character `want` is for (CharacterEpoch)
+    bool want = false;
+    unsigned long inAt = 0; // in game since (0: not in game)
+    unsigned long goneAt = 0; // it should be there but isn't, since
+};
+void Toggle(Kept& k); // opens / closes it, and saves that
+void Tick(Kept& k);   // on the feature's timer
+
 // A tick entry in the window's "i" menu (its title bar's icon), after the game's own (Autofade, Close): shown ticked
 // when get() is true; choosing it calls set(!get()). Up to four. The game builds that menu each time it opens
 // (WndBorder::SlotIconMenuOpening) and deletes its entries when it closes (SlotIconMenuClosed): Clarity adds its

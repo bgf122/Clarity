@@ -1,7 +1,7 @@
 #pragma once
 
 // The /clarity window's painted content (no game calls, so the preview tool paints it the same): "CLARITY" and the
-// version, every feature with an on / off switch and a line saying what it is, Clarity's chat commands and its key.
+// version, every feature with an on / off switch and a line saying what it is, Clarity's chat commands and its keys.
 // It sits in a real game window (core/dock), whose frame and close button are the game's. Every pixel opaque.
 #include "../../core/canvas.h"
 

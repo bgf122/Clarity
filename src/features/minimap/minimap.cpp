@@ -1,4 +1,5 @@
-// The minimap ([Minimap]): a round map in a Clarity window.
+// The minimap ([Minimap]): the rooms' walls as lines, nothing behind them (the world shows between), in a square
+// Clarity window without a frame, only while you're indoors. The game's own local map and compass are left alone.
 //
 // Drawing: a plain GUI View (GUI.dll exports) whose vtable is a copy of View's with Render replaced.
 // View::Render(RViewPort_t*, float alpha, unsigned) is virtual and empty; the game's local map
@@ -16,8 +17,7 @@
 // is the square of the tile size around pos + R*offset + R*(i*size, 0, j*size), texture unrotated (v
 // up the map). Only the rooms on MapData +0x2C's floor are drawn; a black room only with +0x82 (the
 // whole map known), in grey. Texture x colour x 2. North (+z) is up.
-//
-// Outdoors (MapData +0x08, the ground): see Ground().
+// Outdoors MapData +0x08 is the ground: nothing is shown then.
 #include "minimap.h"
 
 #include "mm_rooms.h"
@@ -35,7 +35,7 @@
 #include "../../core/signatures.h"
 #include "../../core/text_raster.h"
 #include "../../core/wndproc.h"
-#include "../pfmap/pfmap.h"
+#include "../settings/settings.h"
 
 #include <windows.h>
 
@@ -112,10 +112,6 @@ WindowResizeToFn WindowResizeTo;
 WindowSizeLimitsFn WindowSizeLimits;
 ScreenSizeFn ScreenSize;
 MouseWindowFn MouseWindow; // WindowController_c::GetMouseWindow
-using EvaluateFn = bool(__thiscall*)(void* self);
-EvaluateFn CriteriaEvaluate; // CriteriaMonitor_c::Evaluate (optional)
-const uint8_t* g_guiBase = nullptr;
-size_t g_guiSize = 0;
 ViewCtorFn ViewCtor;
 ViewSetFrameFn ViewSetFrame;
 ViewGetBoundsFn ViewGetBounds;
@@ -151,12 +147,6 @@ using VariantDtorFn = void(__thiscall*)(void* self);
 GetDValueFn GetDValue;          // DistributedValue_c::GetDValue(String const&, bool) -> Variant
 VariantStringFn VariantString;  // Variant::AsString() -> std::string
 VariantDtorFn VariantDtor;
-using VariantBoolFn = void*(__thiscall*)(void* self, bool v);
-using VariantAsBoolFn = bool(__thiscall*)(const void* self);
-using SetDValueFn = void(__cdecl*)(const void* name, const void* value);
-VariantBoolFn VariantBool;      // Variant::Variant(bool)
-VariantAsBoolFn VariantAsBool;  // Variant::AsBool
-SetDValueFn SetDValue;          // DistributedValue_c::SetDValue(String const&, Variant const&)
 using GuiTextureFn = void*(__thiscall*)(void* self, int id, int format);
 using GuiReleaseFn = void(__thiscall*)(void* self, void* sprite);
 using SpriteDataFn = const uint8_t*(__thiscall*)(void* self);
@@ -171,13 +161,6 @@ using TextureLoadFn = bool(__thiscall*)(void* self, const void* data, int format
                                         void* palette, bool);
 AllocTextureFn AllocateTexture; // DisplaySystem AllocateTexture(w, h, mips, D3DX format, palette)
 TextureLoadFn TextureLoad;      // RTexture_t::Load(data, format, pitch, rect, palette, bool)
-using ShadowTextureFn = void*(__thiscall*)(const void* ground, int x, int z);
-using HiTextureFn = void(__thiscall*)(const void* data, const void* patch);
-using BuildingMapFn = void(__thiscall*)(void* patch, bool, void* palette);
-ShadowTextureFn GroundShadow;  // AnarchyGround_t::GetShadowTexture(x, z): a patch's lightmap
-HiTextureFn GroundHiTexture;   // AnarchyGroundData_t::CreateHiTexture(patch)
-BuildingMapFn BuildingMap;     // AnarchyGroundData_t::Patch_t::CreateBuildingMap(bool, palette)
-
 // As the bars: Window 0x74 bytes and View 0x128 (allocated larger), StateBlob_c 0x84 (the local map's
 // blocks are 0x84 apart). Window style and flags as CharBarWindow_c; the view resizes with the window.
 constexpr size_t kWindowAlloc = 0x200;
@@ -188,8 +171,6 @@ constexpr unsigned kWindowFlags = 0xE3C;
 constexpr unsigned kViewResize = 0xF;
 constexpr unsigned kViewFlags = 2;
 constexpr int kWcWindowList = 0x88; // WindowController_c: std::list<Window*>
-constexpr int kCompassCriteria = 0x74; // CompassWindow_c: CriteriaMonitor_c (its show condition)
-constexpr char kCompassClass[] = ".?AVCompassWindow_c@@";
 constexpr int kCcAlive = 0xB8;      // ControlCenterModule_c: the GUI was made
 constexpr int kViewportDeviceState = 0x08; // RViewPort_t: its DeviceState
 constexpr int kTextureSurface = 0x30;      // RTexture_t: its surface_t
@@ -203,8 +184,8 @@ enum : int {
     TSS_ADDRESS = 12, TSS_MAGFILTER = 16, TSS_MINFILTER = 17,
 };
 enum : unsigned {
-    BLEND_ZERO = 1, BLEND_SRCALPHA = 5, BLEND_INVSRCALPHA = 6, BLEND_DESTCOLOR = 9, CULL_NONE = 1, CMP_LESSEQUAL = 4,
-    TOP_MODULATE = 4, TOP_MODULATE2X = 5, TOP_SELECTARG2 = 3, TA_DIFFUSE = 0, TA_TEXTURE = 2, TADDRESS_CLAMP = 3,
+    BLEND_SRCALPHA = 5, BLEND_INVSRCALPHA = 6, CULL_NONE = 1, CMP_LESSEQUAL = 4,
+    TOP_MODULATE = 4, TOP_SELECTARG2 = 3, TA_DIFFUSE = 0, TA_TEXTURE = 2, TADDRESS_CLAMP = 3,
     FILTER_LINEAR = 2, // D3DTFG_LINEAR / D3DTFN_LINEAR
 };
 constexpr unsigned long kFvf = 0x144; // XYZRHW | DIFFUSE | TEX1, as the local map
@@ -212,7 +193,7 @@ constexpr unsigned long kFvf = 0x144; // XYZRHW | DIFFUSE | TEX1, as the local m
 // Z write on (ViewSurface_c::_CommitRendering), the top window first, so what's drawn first at a pixel stays.
 // The minimap draws right away in its view's Render: a hair behind (kZ) with LESSEQUAL and no Z write, so the
 // windows over it (drawn before it) cover it while its own layers still go over each other; then the GUI's
-// depth over its disc (DepthDisc), so the windows under it (drawn after) don't go over it.
+// depth over its square (DepthRect), so the windows under it (drawn after) don't go over it.
 // rhw goes with z (1 / z, as the GUI's 100 with 0.01): with a W-buffer the depth compared is 1 / rhw.
 constexpr float kZ = 0.0101f, kGuiZ = 0.01f, kRhw = 1.0f / kZ, kGuiRhw = 100.0f;
 
@@ -280,9 +261,6 @@ bool ResolveAll()
     ok &= Resolve(GetDValue, "Utils.dll", "?GetDValue@DistributedValue_c@@SA?AVVariant@@ABVString@@_N@Z");
     ok &= Resolve(VariantString, "Utils.dll", "?AsString@Variant@@QBE?AV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@XZ");
     ok &= Resolve(VariantDtor, "Utils.dll", "??1Variant@@QAE@XZ");
-    ok &= Resolve(VariantBool, "Utils.dll", "??0Variant@@QAE@_N@Z");
-    ok &= Resolve(VariantAsBool, "Utils.dll", "?AsBool@Variant@@QBE_NXZ");
-    ok &= Resolve(SetDValue, "Utils.dll", "?SetDValue@DistributedValue_c@@SAXABVString@@ABVVariant@@@Z");
     ok &= Resolve(GuiResources, "Interfaces.dll", "?GetInstance@GuiResourceManager_t@@SAPAV1@XZ");
     ok &= Resolve(GuiTexture, "Interfaces.dll", "?GetGuiTexture@GuiResourceManager_t@@QAEPAVSpriteInfo_t@@HW4Format_e@@@Z");
     ok &= Resolve(GuiRelease, "Interfaces.dll", "?ReleaseTexture@GuiResourceManager_t@@QAEXPAVSpriteInfo_t@@@Z");
@@ -294,25 +272,6 @@ bool ResolveAll()
     ok &= Resolve(SpriteFormat, "DisplaySystem.dll", "?GetSurfaceFormat@SpriteInfo_t@@QBE?AW4_D3DX_SURFACEFORMAT@@XZ");
     ok &= Resolve(AllocateTexture, "DisplaySystem.dll", "?AllocateTexture@@YAPAVRTexture_t@@HH_NW4_D3DX_SURFACEFORMAT@@PAUIDirectDrawPalette@@@Z");
     ok &= Resolve(TextureLoad, randy, "?Load@RTexture_t@@QAE_NPBXW4TextureFormat_e@1@IPAUtagRECT@@PAX_N@Z");
-    ok &= Resolve(GroundShadow, "DisplaySystem.dll", "?GetShadowTexture@AnarchyGround_t@@QBEPBVRTexture_t@@HH@Z");
-    ok &= Resolve(GroundHiTexture, "DisplaySystem.dll", "?CreateHiTexture@AnarchyGroundData_t@@QBEXPBX@Z");
-    ok &= Resolve(BuildingMap, "DisplaySystem.dll", "?CreateBuildingMap@Patch_t@AnarchyGroundData_t@@QAEX_NPAUIDirectDrawPalette@@@Z");
-    if (HMODULE h = GetModuleHandleA(gui)) {
-        g_guiBase = reinterpret_cast<const uint8_t*>(h);
-        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(g_guiBase + reinterpret_cast<const IMAGE_DOS_HEADER*>(h)->e_lfanew);
-        g_guiSize = nt->OptionalHeader.SizeOfImage;
-    }
-    // Optional: without it the game's compass comes back only after a relog. In GUI.dll or Utils.dll
-    // depending on the build.
-    CriteriaEvaluate = nullptr;
-    for (const char* m : {gui, "Utils.dll"}) {
-        if (HMODULE h = GetModuleHandleA(m))
-            CriteriaEvaluate = reinterpret_cast<EvaluateFn>(GetProcAddress(h, "?Evaluate@CriteriaMonitor_c@@QAE_NXZ"));
-        if (CriteriaEvaluate)
-            break;
-    }
-    if (!CriteriaEvaluate)
-        Log("[minimap] CriteriaMonitor_c::Evaluate not found - the game's compass comes back only after a relog");
     return ok;
 }
 
@@ -346,29 +305,6 @@ bool InGame()
     return cc && *(static_cast<const uint8_t*>(cc) + kCcAlive) && game::ClientInstance() != 0;
 }
 
-bool InGui(const void* p, size_t len = 4)
-{
-    const auto* b = static_cast<const uint8_t*>(p);
-    return g_guiBase && b >= g_guiBase && b + len <= g_guiBase + g_guiSize;
-}
-
-// The object's class name from MSVC run-time type info (as the bars): vtable[-1] is the complete
-// object locator, whose type descriptor (+0x0C) has the decorated name at +8; every pointer in GUI.dll.
-bool IsClass(void* obj, const char* name)
-{
-    if (!obj)
-        return false;
-    void** vtable = *static_cast<void***>(obj);
-    if (!InGui(vtable - 1))
-        return false;
-    const auto* col = static_cast<const uint8_t*>(vtable[-1]);
-    if (!InGui(col, 0x14))
-        return false;
-    const auto* td = *reinterpret_cast<const uint8_t* const*>(col + 0x0C);
-    const size_t len = strlen(name) + 1;
-    return InGui(td, 8 + len) && memcmp(td + 8, name, len) == 0;
-}
-
 // Window::IsVisible / Show only on a window the game isn't taking apart (see gui::WindowVisible): its private
 // data (+0x70) and root view (+0x80 there) still there.
 bool SafeIsVisible(void* window)
@@ -384,43 +320,7 @@ void SafeShow(void* window, bool show)
         WindowShow(window, show);
 }
 
-// The game's compass (CompassWindow_c "compass_window", GUI 0x1006D433; shown while
-// "dvalue:cc_section1 && dvalue:cc_compass") is hidden while the minimap is on, which has its own
-// compass; when it's off, the one Clarity hid comes back if its own condition says so.
-void* g_hiddenCompass = nullptr;
-
-void SyncGameCompass(void* wc, bool hide)
-{
-    void* compass = nullptr;
-    auto* head = *reinterpret_cast<ListNode**>(static_cast<uint8_t*>(wc) + kWcWindowList);
-    int guard = 0;
-    for (ListNode* n = head ? head->next : nullptr; n && n != head && guard < 4096 && !compass; n = n->next, ++guard)
-        if (IsClass(n->value, kCompassClass))
-            compass = n->value;
-    if (!compass) {
-        g_hiddenCompass = nullptr;
-        return;
-    }
-    if (hide) {
-        if (SafeIsVisible(compass))
-            SafeShow(compass, false);
-        gui::MouseThrough(compass, true); // hidden, it still took the tooltips where it is
-        g_hiddenCompass = compass;
-    } else if (g_hiddenCompass == compass) {
-        g_hiddenCompass = nullptr;
-        gui::MouseThrough(compass, false);
-        if (CriteriaEvaluate && CriteriaEvaluate(static_cast<uint8_t*>(compass) + kCompassCriteria))
-            SafeShow(compass, true);
-    }
-}
-
 // --- the window -----------------------------------------------------------------------------
-
-// Outside the map's circle: the frame's ring (to 10 px out), with the badges (radius 11) and the rim
-// markers centred on it (kRingMid).
-constexpr float kFramePx = 15.0f;
-constexpr float kRingMid = 5.5f; // the gunmetal ring's middle, from the map's edge
-constexpr float kMarginPx = 2.0f;
 
 struct Minimap {
     void* window = nullptr;
@@ -438,9 +338,7 @@ void* g_vtable[kVtableSlots]; // View's vtable with our Render
 void* g_flat = nullptr;     // untextured, alpha-blended
 void* g_depth = nullptr;    // the GUI's depth over the minimap (see kZ)
 void* g_textured = nullptr; // texture x diffuse (colour and alpha)
-void* g_rooms = nullptr;    // texture x diffuse x 2, as the game's map; alpha from the diffuse
-void* g_multiply = nullptr; // texture x what's there (the ground's textures over its lightmap)
-void* g_compass = nullptr;  // N, E, S, W: four 32x32 cells, white with a dark outline
+void* g_glyphs = nullptr;   // the zoom buttons' + and -: 32x32 cells, white with a dark outline
 void** g_mapData = nullptr; // GUI's MapData_c* (SIG_MAPDATA_GET)
 bool g_loggedRender = false;
 float g_opacity = 1.0f; // [Minimap] Opacity, for this frame's drawing
@@ -465,7 +363,7 @@ void CommonStates(void* blob)
     BlobSetRs(blob, RS_DESTBLEND, BLEND_INVSRCALPHA);
 }
 
-enum class Blob { Flat, Textured, Rooms, Multiply, Depth };
+enum class Blob { Flat, Textured, Depth };
 
 void* MakeBlob(Blob kind)
 {
@@ -484,26 +382,19 @@ void* MakeBlob(Blob kind)
         BlobSetTss(blob, 0, TSS_ALPHAARG2, TA_DIFFUSE);
         return blob;
     }
-    BlobSetTss(blob, 0, TSS_COLOROP, kind == Blob::Rooms ? TOP_MODULATE2X : TOP_MODULATE);
+    BlobSetTss(blob, 0, TSS_COLOROP, TOP_MODULATE);
     BlobSetTss(blob, 0, TSS_COLORARG1, TA_TEXTURE);
     BlobSetTss(blob, 0, TSS_COLORARG2, TA_DIFFUSE);
-    BlobSetTss(blob, 0, TSS_ALPHAOP, kind == Blob::Rooms ? TOP_SELECTARG2 : TOP_MODULATE);
+    BlobSetTss(blob, 0, TSS_ALPHAOP, TOP_MODULATE);
     BlobSetTss(blob, 0, TSS_ALPHAARG1, TA_TEXTURE);
     BlobSetTss(blob, 0, TSS_ALPHAARG2, TA_DIFFUSE);
     BlobSetTss(blob, 0, TSS_ADDRESS, TADDRESS_CLAMP);
-    if (kind == Blob::Multiply) {
-        BlobSetRs(blob, RS_SRCBLEND, BLEND_DESTCOLOR);
-        BlobSetRs(blob, RS_DESTBLEND, BLEND_ZERO);
-    }
     return blob;
 }
 
-// The compass letters N, E, S, W and the zoom buttons' + and -, in 32x32 cells of a 256x32 texture,
-// white over a dark outline.
+// The zoom buttons' + and -, in 32x32 cells of a 64x32 texture, white over a dark outline.
 constexpr int kCell = 32;
-constexpr wchar_t kCompassLetters[] = L"NESW"; // cells 4-5: + and - (drawn)
-constexpr int kCompassCells = 8; // the texture has room for 8 (256x32)
-constexpr int kGlyphPlus = 4, kGlyphMinus = 5;
+constexpr int kGlyphPlus = 0, kGlyphMinus = 1, kGlyphs = 2;
 
 // The zoom buttons' + (both bars) and - (the level one): 12 px bars 2.6 px thick, centred in the cell.
 raster::Mask Bars(bool plus)
@@ -523,71 +414,31 @@ raster::Mask Bars(bool plus)
     return m;
 }
 
-// The centre of a mask's ink (its box of pixels with coverage over 0.1); false if it has none.
-bool InkCentre(const raster::Mask& m, float* x, float* y)
+void* MakeGlyphs()
 {
-    int x0 = m.w, y0 = m.h, x1 = -1, y1 = -1;
-    for (int py = 0; py < m.h; ++py)
-        for (int px = 0; px < m.w; ++px)
-            if (m.At(px, py) > 0.1f) {
-                x0 = std::min(x0, px);
-                y0 = std::min(y0, py);
-                x1 = std::max(x1, px);
-                y1 = std::max(y1, py);
-            }
-    if (x1 < 0)
-        return false;
-    *x = (x0 + x1 + 1) * 0.5f;
-    *y = (y0 + y1 + 1) * 0.5f;
-    return true;
-}
-
-void* MakeCompass()
-{
-    raster::Font font;
-    if (!font.Create(L"Bahnschrift", 14, FW_BOLD) && !font.Create(L"Segoe UI", 14, FW_BOLD))
-        return nullptr;
-    static uint32_t pixels[kCompassCells * kCell * kCell];
-    memset(pixels, 0, sizeof(pixels));
-    for (int k = 0; k <= kGlyphMinus; ++k) {
-        raster::Mask glyph;
-        if (k == kGlyphPlus || k == kGlyphMinus) {
-            glyph = Bars(k == kGlyphPlus);
-        } else { // a letter, moved so its ink is in the middle of the cell (the badge's centre)
-            const float tw = font.TextWidth(&kCompassLetters[k], 1);
-            int x = static_cast<int>(std::lround((kCell - tw) * 0.5f));
-            int y = static_cast<int>(std::lround((kCell - font.Height()) * 0.5f));
-            glyph = raster::Rasterize(font, &kCompassLetters[k], 1, x, y, kCell, kCell);
-            float ix, iy;
-            if (InkCentre(glyph, &ix, &iy)) {
-                x += static_cast<int>(std::lround(kCell * 0.5f - ix));
-                y += static_cast<int>(std::lround(kCell * 0.5f - iy));
-                glyph = raster::Rasterize(font, &kCompassLetters[k], 1, x, y, kCell, kCell);
-            }
-        }
-        const raster::Mask edge = raster::Dilate(glyph, 1);
+    std::vector<uint32_t> pixels(kGlyphs * kCell * kCell, 0);
+    for (int k = 0; k < kGlyphs; ++k) {
+        const raster::Mask glyph = Bars(k == kGlyphPlus), edge = raster::Dilate(glyph, 1);
         for (int py = 0; py < kCell; ++py)
             for (int px = 0; px < kCell; ++px) {
                 const float g = glyph.At(px, py), o = edge.At(px, py);
-                const float a = g + o * (1.0f - g); // the letter over its outline
+                const float a = g + o * (1.0f - g); // the glyph over its outline
                 if (a <= 0.0f)
                     continue;
-                const float c = g / a;              // white over near-black
+                const float c = g / a; // white over near-black
                 const uint32_t v = static_cast<uint32_t>(std::lround(255.0f * c + 12.0f * (1.0f - c)));
-                pixels[py * kCompassCells * kCell + k * kCell + px] =
+                pixels[static_cast<size_t>(py) * kGlyphs * kCell + k * kCell + px] =
                     (static_cast<uint32_t>(std::lround(a * 255.0f)) << 24) | (v << 16) | (v << 8) | v;
             }
     }
-    font.Destroy();
-    void* tex = game::CreateTextureARGB("clarity_minimap_compass", kCompassCells * kCell, kCell);
-    if (tex && !game::WriteTexture(tex, pixels, kCompassCells * kCell, kCell))
+    void* tex = game::CreateTextureARGB("clarity_minimap_glyphs", kGlyphs * kCell, kCell);
+    if (tex && !game::WriteTexture(tex, pixels.data(), kGlyphs * kCell, kCell))
         tex = nullptr;
     return tex;
 }
 
 // --- drawing --------------------------------------------------------------------------------
 
-constexpr int kSegments = 96;
 constexpr float kPi = 3.14159265f;
 
 void BindTexture(void* viewport, void* texture)
@@ -620,57 +471,40 @@ Vertex V(float x, float y, uint32_t argb, float u = 0.0f, float v = 0.0f)
     return Vertex{x, y, kZ, kRhw, (a << 24) | (argb & 0xFFFFFF), u, v};
 }
 
-// The GUI's depth over a disc, nothing drawn: the windows under the minimap, drawn after it, stay under it.
-void DepthDisc(void* viewport, float cx, float cy, float r)
+// The GUI's depth over a rectangle, nothing drawn: the windows under the minimap, drawn after it, stay under it.
+void DepthRect(void* viewport, float l, float t, float r, float b)
 {
     if (!Begin(viewport, g_depth, nullptr))
         return;
-    Vertex v[kSegments + 2];
-    v[0] = Vertex{cx, cy, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f};
-    for (int i = 0; i <= kSegments; ++i) {
-        const float a = 2.0f * kPi * i / kSegments;
-        v[i + 1] = Vertex{cx + std::cos(a) * r, cy + std::sin(a) * r, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f};
-    }
-    RenderFan(*RenderInstance, kFvf, v, kSegments + 2, 0);
+    Vertex v[4] = {Vertex{l, t, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}, Vertex{r, t, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f},
+                   Vertex{r, b, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}, Vertex{l, b, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}};
+    RenderFan(*RenderInstance, kFvf, v, 4, 0);
     End(viewport, g_depth);
-}
-
-// A filled circle (the same kSegments-gon the map is clipped to).
-void Disc(void* viewport, float cx, float cy, float r, uint32_t argb)
-{
-    if (!Begin(viewport, g_flat, nullptr))
-        return;
-    Vertex v[kSegments + 2];
-    v[0] = V(cx, cy, argb);
-    for (int i = 0; i <= kSegments; ++i) {
-        const float a = 2.0f * kPi * i / kSegments;
-        v[i + 1] = V(cx + std::cos(a) * r, cy + std::sin(a) * r, argb);
-    }
-    RenderFan(*RenderInstance, kFvf, v, kSegments + 2, 0);
-    End(viewport, g_flat);
 }
 
 // --- the map --------------------------------------------------------------------------------
 
+// The map is the square `r` to each side of (cx, cy); everything on it is cut to that.
+bool InMap(float x, float y, float cx, float cy, float r)
+{
+    return std::fabs(x - cx) <= r && std::fabs(y - cy) <= r;
+}
+
 struct Pt {
-    float x, y, u, v;
+    float x, y;
 };
+constexpr int kClipCap = 24;
 
-constexpr int kClipCap = kSegments + 8;
-
-// Sutherland-Hodgman: the convex polygon `in` cut to the kSegments-gon of radius r around (cx, cy).
-int ClipToCircle(const Pt* in, int n, float cx, float cy, float r, Pt* out)
+// Sutherland-Hodgman: the convex polygon `in` cut to the square.
+int ClipToMap(const Pt* in, int n, float cx, float cy, float r, Pt* out)
 {
     Pt a[kClipCap], b[kClipCap];
-    int count = std::min(n, kClipCap);
+    int count = std::min(n, kClipCap - 8);
     std::copy(in, in + count, a);
     Pt* src = a;
     Pt* dst = b;
-    for (int e = 0; e < kSegments && count > 0; ++e) {
-        const float a0 = 2.0f * kPi * e / kSegments, a1 = 2.0f * kPi * (e + 1) / kSegments;
-        const float ex0 = cx + std::cos(a0) * r, ey0 = cy + std::sin(a0) * r;
-        const float ex1 = cx + std::cos(a1) * r, ey1 = cy + std::sin(a1) * r;
-        auto side = [&](const Pt& p) { return (ex1 - ex0) * (p.y - ey0) - (ey1 - ey0) * (p.x - ex0); }; // >= 0: inside
+    for (int e = 0; e < 4 && count > 0; ++e) {
+        auto side = [&](const Pt& p) { return r + (e % 2 ? 1.0f : -1.0f) * (e < 2 ? p.x - cx : p.y - cy); }; // >= 0: inside
         int m = 0;
         for (int i = 0; i < count && m < kClipCap - 1; ++i) {
             const Pt& p = src[i];
@@ -678,9 +512,9 @@ int ClipToCircle(const Pt* in, int n, float cx, float cy, float r, Pt* out)
             const float sp = side(p), sq = side(q);
             if (sp >= 0.0f)
                 dst[m++] = p;
-            if ((sp >= 0.0f) != (sq >= 0.0f) && m < kClipCap) {
+            if ((sp >= 0.0f) != (sq >= 0.0f)) {
                 const float t = sp / (sp - sq);
-                dst[m++] = Pt{p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, p.u + (q.u - p.u) * t, p.v + (q.v - p.v) * t};
+                dst[m++] = Pt{p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t};
             }
         }
         std::swap(src, dst);
@@ -703,12 +537,10 @@ Vec3f Rotate(const float* q, Vec3f v)
 }
 
 // MapData_c and its room entries (see the top of the file).
-constexpr int kMdGround = 0x08, kMdRoomsBegin = 0x1C, kMdRoomsEnd = 0x20, kMdFloor = 0x2C, kMdShowSelected = 0x81,
-              kMdKnowAll = 0x82;
+constexpr int kMdGround = 0x08, kMdRoomsBegin = 0x1C, kMdRoomsEnd = 0x20, kMdFloor = 0x2C, kMdShowSelected = 0x81;
 constexpr int kRoomSize = 0x44;
-constexpr int kRoomArgb = 0x04, kRoomPos = 0x08, kRoomOffset = 0x14, kRoomRotation = 0x20, kRoomW = 0x30,
+constexpr int kRoomPos = 0x08, kRoomOffset = 0x14, kRoomRotation = 0x20, kRoomW = 0x30,
               kRoomH = 0x34, kRoomFloor = 0x38, kRoomTileSize = 0x3C, kRoomTiles = 0x40;
-constexpr int kDbObjectTexture = 0x38; // DbObject_t (RDBTexture_t) vtable byte offset: an AddRef'd RTexture_t*
 // The local map's scale (PFMapRenderer_c, GUI 0x100EAEBE -> 0x100E9729): 4 / MapData_c +0xC4 GUI units
 // per metre - +0xC4 is 2 indoors (GUI 0x10042996), so 2 per metre, and 4 outdoors (1 per metre). The
 // minimap uses the same, times its zoom (1 = the game's).
@@ -725,100 +557,10 @@ T At(const uint8_t* p, int offset)
     return v;
 }
 
-// The screen rectangle l..rt, t..b with the whole texture on it (u left to right; v vTop at the top,
-// vBottom at the bottom), clipped to the circle; with `blob`'s states.
-void ScreenQuad(void* viewport, void* blob, void* texture, uint32_t argb, float l, float t, float rt, float b,
-                float vTop, float vBottom, float cx, float cy, float r)
+// You're inside: the map has rooms, no ground.
+bool Indoors(const uint8_t* md)
 {
-    // Off the map: the circle's centre is further from the rectangle than r.
-    const float nx = std::clamp(cx, l, rt), ny = std::clamp(cy, t, b);
-    if ((nx - cx) * (nx - cx) + (ny - cy) * (ny - cy) > r * r)
-        return;
-    const Pt quad[4] = {{l, t, 0.0f, vTop}, {rt, t, 1.0f, vTop}, {rt, b, 1.0f, vBottom}, {l, b, 0.0f, vBottom}};
-    // Inside the circle: every corner is.
-    bool inside = true;
-    for (const Pt& q : quad)
-        inside = inside && (q.x - cx) * (q.x - cx) + (q.y - cy) * (q.y - cy) <= r * r * 0.99f;
-    Pt poly[kClipCap];
-    int n = 4;
-    if (inside)
-        std::copy(quad, quad + 4, poly);
-    else
-        n = ClipToCircle(quad, 4, cx, cy, r, poly);
-    if (n < 3 || !Begin(viewport, blob, texture))
-        return;
-    Vertex v[kClipCap];
-    for (int i = 0; i < n; ++i)
-        v[i] = V(poly[i].x, poly[i].y, argb, poly[i].u, poly[i].v);
-    RenderFan(*RenderInstance, kFvf, v, static_cast<unsigned long>(n), 0);
-    End(viewport, blob);
-}
-
-// The world rectangle x0..x1 (west to east), z0..z1 (south to north) with the whole texture on it (u
-// west to east, v south to north, as the game's map).
-void WorldQuad(void* viewport, void* blob, void* texture, uint32_t argb, float x0, float z0, float x1, float z1,
-               const game::Vec3& me, float cx, float cy, float r, float ppm)
-{
-    ScreenQuad(viewport, blob, texture, argb, cx + (x0 - me.x) * ppm, cy - (z1 - me.z) * ppm, cx + (x1 - me.x) * ppm,
-               cy - (z0 - me.z) * ppm, 1.0f, 0.0f, cx, cy, r);
-}
-
-// Which of a room's tiles count as room (rooms::Room::tiles, as its outline has it); null: not known, all of them.
-const uint8_t* RoomFloor(size_t room, size_t tiles);
-
-// The dungeon's rooms on the current floor, as the game's local map draws them, but without the floor it has where one
-// can't walk.
-void Rooms(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
-{
-    const uint8_t* begin = At<const uint8_t*>(md, kMdRoomsBegin);
-    const uint8_t* end = At<const uint8_t*>(md, kMdRoomsEnd);
-    if (!begin || end <= begin || (end - begin) % kRoomSize != 0 || end - begin > kRoomSize * 4096)
-        return;
-    const int floor = At<int>(md, kMdFloor);
-    const bool knowAll = md[kMdKnowAll] != 0;
-    for (const uint8_t* room = begin; room < end; room += kRoomSize) {
-        if (At<int>(room, kRoomFloor) != floor)
-            continue;
-        uint32_t argb = At<uint32_t>(room, kRoomArgb);
-        if ((argb & 0xFFFFFF) == 0) {
-            if (!knowAll)
-                continue;
-            argb = 0xFF808080;
-        }
-        const int w = At<int>(room, kRoomW), h = At<int>(room, kRoomH);
-        void* const* tiles = At<void* const*>(room, kRoomTiles);
-        const float size = At<float>(room, kRoomTileSize);
-        if (!tiles || w <= 0 || h <= 0 || w > 512 || h > 512 || !(size > 0.0f))
-            continue;
-        float q[4];
-        memcpy(q, room + kRoomRotation, sizeof(q));
-        const Vec3f pos = At<Vec3f>(room, kRoomPos);
-        const Vec3f off = Rotate(q, At<Vec3f>(room, kRoomOffset));
-        const Vec3f stepX = Rotate(q, Vec3f{size, 0.0f, 0.0f});
-        const Vec3f stepZ = Rotate(q, Vec3f{0.0f, 0.0f, size});
-        // A room far off the map: skipped without looking at its tiles.
-        const float extent = (static_cast<float>(std::max(w, h)) + 1.0f) * size * 1.5f;
-        const float reach = r / ppm * 1.5f + extent;
-        if (std::fabs(pos.x + off.x - me.x) > reach || std::fabs(pos.z + off.z - me.z) > reach)
-            continue;
-        const uint8_t* walk = RoomFloor(static_cast<size_t>(room - begin) / kRoomSize, static_cast<size_t>(w) * h);
-        for (int j = 0; j < h; ++j)
-            for (int i = 0; i < w; ++i) {
-                void* obj = tiles[j * w + i];
-                if (!obj || (walk && !walk[j * w + i]))
-                    continue;
-                using TextureFn = void*(__thiscall*)(void* self);
-                void* tex = reinterpret_cast<TextureFn>((*static_cast<void***>(obj))[kDbObjectTexture / 4])(obj);
-                if (!tex)
-                    continue;
-                const float wx = pos.x + off.x + stepX.x * i + stepZ.x * j;
-                const float wz = pos.z + off.z + stepX.z * i + stepZ.z * j;
-                const float hs = size * 0.5f;
-                WorldQuad(viewport, g_rooms, pfmap::RoomTileTexture(tex), argb, wx - hs, wz - hs, wx + hs, wz + hs, me,
-                          cx, cy, r, ppm);
-                ReleaseTexture(tex);
-            }
-    }
+    return !At<void*>(md, kMdGround) && At<const uint8_t*>(md, kMdRoomsBegin) != At<const uint8_t*>(md, kMdRoomsEnd);
 }
 
 // --- indoors: walls, lifts and the way to one --------------------------------------------------
@@ -826,7 +568,7 @@ void Rooms(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, fl
 // The walls round each room and the shortest ways on foot onward and back (mm_rooms), from the rooms above and the
 // doors N3.dll has (core/dungeon). Onward: the lift going the way the first floor's does, or the boss's; back: the
 // other one, or where you came in. Everything is worked out on the 100 ms tick and only drawn in Render.
-constexpr uint32_t kWallArgb = 0xE6C4CCD2;
+constexpr uint32_t kWallArgb = 0xFFD6DDE2, kRoomEdgeArgb = 0xFF8A949C, kEdgeArgb = 0xFF0C0E10;
 constexpr float kWallPx = 1.5f;
 constexpr DWORD kThingsEveryMs = 1000;
 constexpr float kPlanMoveM = 0.25f; // moving this far finds the way again
@@ -838,6 +580,7 @@ struct Lift {
 };
 
 rooms::Plan g_plan;
+rooms::Plan g_edges;          // every room's own outline, as the game has them: also round what can't be reached
 uint64_t g_planKey = 0;       // the rooms it was made from
 std::vector<Lift> g_lifts;    // every one seen in this dungeon
 constexpr int kRoutes = 2;    // onward, back
@@ -869,12 +612,6 @@ std::set<uint64_t> g_thingsSeen;                   // objects already looked at 
 std::set<std::pair<int, std::string>> g_kindsLogged; // what they are, once each
 int g_floors = 0;
 void* g_liftArt[5][2] = {}; // by LiftKind, onward / back
-
-const uint8_t* RoomFloor(size_t room, size_t tiles)
-{
-    const std::vector<rooms::Room>& list = g_plan.Rooms();
-    return room < list.size() && list[room].tiles.size() == tiles ? list[room].tiles.data() : nullptr;
-}
 
 // Your way through the dungeon (rooms::Trip), told by its layout, so that it's still known after a teleport or a relog
 // inside: [Minimap] Trip, per character, "layout floor x z onward".
@@ -949,7 +686,7 @@ uint64_t Mix64(uint64_t h, uint64_t v)
     return (h ^ v) * 0x100000001B3ull;
 }
 
-// MapData_c's rooms for the plan (as Rooms() draws them), and a number that changes with them.
+// MapData_c's rooms for the plan, and a number that changes with them.
 bool ReadRooms(const uint8_t* md, std::vector<rooms::Room>* out, uint64_t* key)
 {
     const uint8_t* begin = At<const uint8_t*>(md, kMdRoomsBegin);
@@ -995,6 +732,7 @@ void DropPlan()
     if (g_planKey == 0 && g_lifts.empty())
         return;
     g_plan = rooms::Plan{};
+    g_edges = rooms::Plan{};
     g_planKey = 0;
     g_floorRooms.clear();
     g_doors.clear();
@@ -1199,6 +937,7 @@ void UpdatePlan(const uint8_t* md, const game::Vec3& me)
             g_solid.reset();
         }
         g_floorDone = false;
+        g_edges.Build(g_floorRooms, g_doors);
         MakePlan();
         g_thingsSeen.clear(); // (their floors)
         g_lifts.clear();
@@ -1272,35 +1011,52 @@ void UpdatePlan(const uint8_t* md, const game::Vec3& me)
         g_plan.Route(g_ways[k], g_routeFrom, &g_routes[k]);
 }
 
-// The line from (x0, y0) to (x1, y1) cut to the map's circle, `width` px thick. Between Begin(g_flat) and End.
+// The line from (x0, y0) to (x1, y1) cut to the map, `width` px thick. Between Begin(g_flat) and End.
 void FlatLine(float x0, float y0, float x1, float y1, float width, uint32_t argb, float cx, float cy, float r)
 {
-    const float dx = x1 - x0, dy = y1 - y0, fx = x0 - cx, fy = y0 - cy;
-    const float a = dx * dx + dy * dy, b = 2.0f * (fx * dx + fy * dy), c = fx * fx + fy * fy - r * r, d = b * b - 4.0f * a * c;
-    if (a < 0.0001f || d <= 0.0f)
+    const float dx = x1 - x0, dy = y1 - y0, len = std::hypot(dx, dy), in = r - width * 0.5f;
+    if (len < 0.01f)
         return;
-    const float root = std::sqrt(d), t0 = std::max(0.0f, (-b - root) / (2.0f * a)), t1 = std::min(1.0f, (-b + root) / (2.0f * a));
+    float t0 = 0.0f, t1 = 1.0f;
+    for (const auto& [from, d] : {std::pair{x0 - cx, dx}, std::pair{y0 - cy, dy}}) {
+        if (std::fabs(d) < 1e-4f) {
+            if (std::fabs(from) > in)
+                return;
+            continue;
+        }
+        const float a = (-in - from) / d, b = (in - from) / d;
+        t0 = std::max(t0, std::min(a, b));
+        t1 = std::min(t1, std::max(a, b));
+    }
     if (t0 >= t1)
         return;
-    const float len = std::sqrt(a), hx = -dy / len * width * 0.5f, hy = dx / len * width * 0.5f;
+    const float hx = -dy / len * width * 0.5f, hy = dx / len * width * 0.5f;
     const float ax = x0 + dx * t0, ay = y0 + dy * t0, bx = x0 + dx * t1, by = y0 + dy * t1;
     Vertex v[4] = {V(ax + hx, ay + hy, argb), V(bx + hx, by + hy, argb), V(bx - hx, by - hy, argb), V(ax - hx, ay - hy, argb)};
     RenderFan(*RenderInstance, kFvf, v, 4, 0);
 }
 
-// The walls of every room on your floor, been in or not.
+// Every room on your floor, been in or not, over a dark edge of its own (there's nothing behind the lines but the world):
+// its outline (dimmer; whatever of it can be reached), then the walls round
+// where one can walk.
 void Walls(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
 {
     if (g_plan.Rooms().empty() || !Begin(viewport, g_flat, nullptr))
         return;
     const int floor = At<int>(md, kMdFloor);
-    for (size_t n = 0; n < g_plan.Rooms().size(); ++n) {
-        if (g_plan.Rooms()[n].floor != floor)
-            continue;
-        for (const rooms::Wall& w : g_plan.Walls(n))
-            FlatLine(cx + (w.a.x - me.x) * ppm, cy - (w.a.z - me.z) * ppm, cx + (w.b.x - me.x) * ppm, cy - (w.b.z - me.z) * ppm, kWallPx,
-                     kWallArgb, cx, cy, r);
-    }
+    auto lines = [&](const rooms::Plan& plan, float width, uint32_t argb) {
+        for (size_t n = 0; n < plan.Rooms().size(); ++n) {
+            if (plan.Rooms()[n].floor != floor)
+                continue;
+            for (const rooms::Wall& w : plan.Walls(n))
+                FlatLine(cx + (w.a.x - me.x) * ppm, cy - (w.a.z - me.z) * ppm, cx + (w.b.x - me.x) * ppm, cy - (w.b.z - me.z) * ppm, width, argb, cx,
+                         cy, r);
+        }
+    };
+    lines(g_edges, kWallPx + 2.0f, kEdgeArgb);
+    lines(g_plan, kWallPx + 2.0f, kEdgeArgb);
+    lines(g_edges, kWallPx, kRoomEdgeArgb);
+    lines(g_plan, kWallPx, kWallArgb);
     End(viewport, g_flat);
 }
 
@@ -1313,65 +1069,12 @@ void RouteLines(void* viewport, const uint8_t* md, const game::Vec3& me, float c
         std::vector<rooms::Pos> line;
         for (const rooms::Pos& p : g_routes[k])
             line.push_back(rooms::Pos{cx + (p.x - me.x) * ppm, cy - (p.z - me.z) * ppm});
-        for (const rooms::Wall& d : rooms::Dashes(line, rooms::kDashOnPx, rooms::kDashOffPx))
-            FlatLine(d.a.x, d.a.z, d.b.x, d.b.z, rooms::kDashWidthPx, 0xFF000000 | (k ? rooms::kBackRgb : rooms::kOnwardRgb), cx, cy, r);
+        const std::vector<rooms::Wall> dashes = rooms::Dashes(line, rooms::kDashOnPx, rooms::kDashOffPx);
+        for (const auto& [width, argb] : {std::pair{rooms::kDashWidthPx + 2.0f, kEdgeArgb}, std::pair{rooms::kDashWidthPx, 0xFF000000 | (k ? rooms::kBackRgb : rooms::kOnwardRgb)}})
+            for (const rooms::Wall& d : dashes)
+                FlatLine(d.a.x, d.a.z, d.b.x, d.b.z, width, argb, cx, cy, r);
     }
     End(viewport, g_flat);
-}
-
-// --- outdoors: the ground -------------------------------------------------------------------
-//
-// As the local map (GUI 0x100472D5): MapData_c +0x08 is the playfield's AnarchyGround_t, its
-// AnarchyGroundData_t at +0x17C: +0x2C / +0x30 / +0x94 what CreateBuildingMap is given (GUI 0x10047AAC),
-// +0x40 tiles a patch is across, +0x50 / +0x54 patches across / down, +0x58 the patches (0x54 bytes:
-// +0x40 set from data +0x2C, +0x44 its building map, +0x48 / +0x50 its ground texture, low / high). Patch
-// (i, j) covers world x i*S..(i+1)*S and z j*S..(j+1)*S, S = tiles x MapData_c +0xC4 (4 m a tile).
-// Three layers: the patches' lightmaps (GetShadowTexture), a white wash (0xBBFFFFFF), then each patch's
-// building map and ground texture multiplied over that.
-constexpr int kGroundData = 0x17C;
-constexpr int kGdBuildingArg = 0x2C, kGdBuildingBool = 0x30, kGdPalette = 0x94, kGdPatchTiles = 0x40,
-              kGdPatchesX = 0x50, kGdPatchesZ = 0x54, kGdPatches = 0x58;
-constexpr int kPatchSize = 0x54, kPatchBuildingArg = 0x40, kPatchBuildings = 0x44, kPatchLow = 0x48, kPatchHigh = 0x50;
-
-void Ground(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
-{
-    const void* ground = At<void*>(md, kMdGround);
-    const uint8_t* data = At<const uint8_t*>(static_cast<const uint8_t*>(ground), kGroundData);
-    if (!data)
-        return;
-    const int tiles = At<int>(data, kGdPatchTiles), nx = At<int>(data, kGdPatchesX), nz = At<int>(data, kGdPatchesZ);
-    uint8_t* patches = At<uint8_t*>(data, kGdPatches);
-    const float tile = At<float>(md, kMdMapScale);
-    if (!patches || tiles <= 0 || nx <= 0 || nz <= 0 || nx > 4096 || nz > 4096 || !(tile > 0.0f))
-        return;
-    const float S = tiles * tile;
-    const float reach = r / ppm;
-    const int i0 = std::max(0, static_cast<int>(std::floor((me.x - reach) / S)));
-    const int i1 = std::min(nx - 1, static_cast<int>(std::floor((me.x + reach) / S)));
-    const int j0 = std::max(0, static_cast<int>(std::floor((me.z - reach) / S)));
-    const int j1 = std::min(nz - 1, static_cast<int>(std::floor((me.z + reach) / S)));
-    if (i0 > i1 || j0 > j1)
-        return;
-    for (int j = j0; j <= j1; ++j)
-        for (int i = i0; i <= i1; ++i)
-            if (void* light = GroundShadow(ground, i, j))
-                WorldQuad(viewport, g_textured, light, 0xFFFFFFFF, i * S, j * S, (i + 1) * S, (j + 1) * S, me, cx, cy, r, ppm);
-    Disc(viewport, cx, cy, r, 0xBBFFFFFF);
-    for (int j = j0; j <= j1; ++j)
-        for (int i = i0; i <= i1; ++i) {
-            uint8_t* patch = patches + (static_cast<size_t>(j) * nx + i) * kPatchSize;
-            memcpy(patch + kPatchBuildingArg, data + kGdBuildingArg, 4);
-            if (!At<void*>(patch, kPatchBuildings))
-                BuildingMap(patch, data[kGdBuildingBool] != 0, At<void*>(data, kGdPalette));
-            if (void* buildings = At<void*>(patch, kPatchBuildings))
-                WorldQuad(viewport, g_multiply, buildings, 0xFFFFFFFF, i * S, j * S, (i + 1) * S, (j + 1) * S, me, cx, cy, r, ppm);
-            GroundHiTexture(data, patch);
-            void* tex = At<void*>(patch, kPatchHigh);
-            if (!tex)
-                tex = At<void*>(patch, kPatchLow);
-            if (tex)
-                WorldQuad(viewport, g_multiply, tex, 0xFFFFFFFF, i * S, j * S, (i + 1) * S, (j + 1) * S, me, cx, cy, r, ppm);
-        }
 }
 
 // --- the planet maps (for the mission map) ------------------------------------------------------
@@ -1758,7 +1461,7 @@ constexpr int kPlanetYouImage = 0x12B;
 constexpr float kPlanetYouHotspot = 8.0f;
 // The mission waypoint: on the planet map window GFX_GUI_PLANETMAP_MISSION_MARKER2 (0x128) with its point
 // (8, 0) on the place (0x1004BD7A); on the local map the marker atlas's GFX_GUI_MAPSQUARE_MISSION (0x103,
-// cell 8). Its direction: a gold triangle on the frame's rim, pointing out (MissionMarker).
+// cell 8). Its direction: a gold triangle at the map's edge, pointing out, while it's off the map (WaypointMarker).
 constexpr int kPlanetMissionImage = 0x128;
 constexpr float kPlanetMissionHotX = 8.0f, kPlanetMissionHotY = 0.0f;
 constexpr int kCellMission = 8;
@@ -1886,19 +1589,19 @@ int RoomFloor(const uint8_t* md, uint32_t room)
 }
 
 // A cone at (x, y): `radius` GUI units out, facing `heading` (radians clockwise from north) +- halfAngle,
-// cut to the map's circle.
+// cut to the map.
 void Cone(void* viewport, float x, float y, float radius, float heading, float halfAngle, float cx, float cy, float r)
 {
     if (!(radius > 0.0f) || !(halfAngle > 0.0f) || radius > 4096.0f)
         return;
     Pt fan[kConeArcPoints + 1];
-    fan[0] = Pt{x, y, 0.0f, 0.0f};
+    fan[0] = Pt{x, y};
     for (int i = 0; i < kConeArcPoints; ++i) {
         const float a = heading - halfAngle + 2.0f * halfAngle * i / (kConeArcPoints - 1);
-        fan[i + 1] = Pt{x + std::sin(a) * radius, y - std::cos(a) * radius, 0.0f, 0.0f};
+        fan[i + 1] = Pt{x + std::sin(a) * radius, y - std::cos(a) * radius};
     }
     Pt poly[kClipCap];
-    const int n = ClipToCircle(fan, kConeArcPoints + 1, cx, cy, r, poly);
+    const int n = ClipToMap(fan, kConeArcPoints + 1, cx, cy, r, poly);
     if (n < 3 || !Begin(viewport, g_flat, nullptr))
         return;
     Vertex v[kClipCap];
@@ -1912,7 +1615,6 @@ void Markers(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, 
 {
     if (!g_markersShown)
         return;
-    const bool indoors = !At<void*>(md, kMdGround) && At<const uint8_t*>(md, kMdRoomsBegin) != At<const uint8_t*>(md, kMdRoomsEnd);
     const int floor = At<int>(md, kMdFloor);
     game::Identity selected{};
     const bool showSelected = md[kMdShowSelected] != 0 && n3::SelectedTarget(&selected);
@@ -1920,7 +1622,7 @@ void Markers(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, 
         if (m.category < 0 || m.category >= kCategories || m.category == kCategoryCone)
             continue;
         const float sx = cx + (m.x - me.x) * ppm, sy = cy - (m.z - me.z) * ppm;
-        if ((sx - cx) * (sx - cx) + (sy - cy) * (sy - cy) > (r - 3.0f) * (r - 3.0f))
+        if (!InMap(sx, sy, cx, cy, r - 4.0f))
             continue;
         // An arrow (as the game: on every floor) for a voice-marked character or your selected target.
         const bool marked = Marked(m.id);
@@ -1930,11 +1632,9 @@ void Markers(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, 
                      m.heading);
             continue;
         }
-        if (indoors) {
-            const int f = RoomFloor(md, m.room);
-            if (f != INT32_MIN && f != floor)
-                continue;
-        }
+        const int f = RoomFloor(md, m.room);
+        if (f != INT32_MIN && f != floor)
+            continue;
         DrawCell(viewport, g_markerAtlas, kCategoryCell[m.category], sx, sy, 8.0f * g_zoom, 0.0f);
     }
     for (const Marker& m : g_markers) // the cones, over the markers (every floor, as the game's)
@@ -1991,15 +1691,11 @@ bool WaypointOffset(const void* n3, uint32_t zone, float wx, float wz, float* dx
     return true;
 }
 
-// --- the compass ----------------------------------------------------------------------------
-
-// --- the frame, the badges and their glyphs -----------------------------------------------------
+// --- the zoom buttons and the mission's pointer ---------------------------------------------------
 //
-// The render states of the game's map draw triangles without smoothing, so the frame and the badges are
-// painted in software with smooth edges (coverage per pixel) and drawn 1:1 on whole pixels: the frame as
-// one texture made for the minimap's size, each badge from a 32x32 badge texture, each glyph from its
-// 32x32 cell of the compass atlas. (Pixel centres are at whole coordinates: quads start half a pixel up
-// and left.)
+// The render states of the game's map draw triangles without smoothing, so these are painted in software with
+// smooth edges (coverage per pixel) and drawn 1:1 on whole pixels. (Pixel centres are at whole coordinates:
+// quads start half a pixel up and left.)
 
 struct Premul {
     float r = 0, g = 0, b = 0, a = 0;
@@ -2046,16 +1742,7 @@ struct Art {
     int size = 0; // the texture's side (a power of two)
     int w = 0, h = 0;
 };
-Art g_frameArt; // the frame, for the minimap's current pixel size
-Art g_badgeArt; // a badge: dark edge, gunmetal ring as the frame's, dark inside
-
-int PowerOfTwo(int v)
-{
-    int n = 32;
-    while (n < v)
-        n *= 2;
-    return n;
-}
+Art g_badgeArt; // a zoom button: dark edge, gunmetal ring as the frames', dark inside
 
 void* MakeArt(const char* name, const std::vector<uint32_t>& pixels, int size)
 {
@@ -2065,43 +1752,6 @@ void* MakeArt(const char* name, const std::vector<uint32_t>& pixels, int size)
         tex = nullptr;
     }
     return tex;
-}
-
-// The frame around a map circle of radius r in a w x h area: a dark gap, the gunmetal ring with teal
-// glow arcs, a dark outline - as the bars' frames.
-void PaintFrame(int w, int h, float r)
-{
-    if (g_frameArt.tex)
-        ReleaseTexture(g_frameArt.tex);
-    g_frameArt = Art{};
-    const int size = PowerOfTwo(std::max(w, h));
-    std::vector<uint32_t> pixels(static_cast<size_t>(size) * size, 0);
-    const float cx = w * 0.5f, cy = h * 0.5f;
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
-            const float d = std::sqrt(dx * dx + dy * dy);
-            if (d < r - 2.0f || d > r + 11.0f)
-                continue;
-            const float light = d > 0.0f ? (-dx * 0.45f - dy * 0.9f) / d : 0.0f; // -1..1, the top lighter
-            Premul px;
-            Over(px, 0x08090B, RingCover(d, r - 1.0f, r + 2.0f));
-            Over(px, Mix(0x2C3136, 0x434A51, light * 0.5f + 0.5f), RingCover(d, r + 2.0f, r + 9.0f));
-            float a = std::atan2(dy, dx); // clockwise from the right
-            if (a < 0.0f)
-                a += 2.0f * kPi;
-            for (int i = 0; i < 4; ++i) { // the teal arcs, soft at their ends
-                const float a0 = kPi * 0.5f * i + 0.35f, a1 = a0 + 0.75f;
-                const float along = std::min(a - a0, a1 - a) * d; // pixels from the nearer end
-                Over(px, 0x28D2BE, RingCover(d, r + 5.0f, r + 6.0f) * std::clamp(along + 0.5f, 0.0f, 1.0f));
-            }
-            Over(px, 0x0B0C0E, RingCover(d, r + 9.0f, r + 10.0f));
-            pixels[static_cast<size_t>(y) * size + x] = Straight(px);
-        }
-    g_frameArt.tex = MakeArt("clarity_minimap_frame", pixels, size);
-    g_frameArt.size = size;
-    g_frameArt.w = w;
-    g_frameArt.h = h;
 }
 
 void PaintBadge()
@@ -2136,47 +1786,27 @@ void Blit(void* viewport, void* tex, float x, float y, float w, float h, float u
     End(viewport, g_textured);
 }
 
-// A badge with glyph k (N, E, S, W, +, -) on it at angle a (radians clockwise from the top) on
-// the frame's band, rad px from the centre.
-void Badge(void* viewport, int k, float cx, float cy, float rad, float a, uint32_t argb)
-{
-    const float bx = std::round(cx + std::sin(a) * rad) - 16.0f, by = std::round(cy - std::cos(a) * rad) - 16.0f;
-    if (!g_badgeArt.tex)
-        PaintBadge();
-    Blit(viewport, g_badgeArt.tex, bx, by, 32.0f, 32.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFF);
-    Blit(viewport, g_compass, bx, by, 32.0f, 32.0f, static_cast<float>(k) / kCompassCells,
-         static_cast<float>(k + 1) / kCompassCells, 1.0f, argb);
-}
+// The zoom buttons, in the map's bottom-right corner while the mouse is over it: - then +, their centres this far in
+// from the right and bottom edges.
+constexpr float kButtonRadius = 11.0f, kButtonIn = 15.0f, kButtonStep = 25.0f;
+bool g_hover = false; // the mouse is over the map
 
-// The four letters on the frame, north at `north` (radians clockwise from the top; 0 = north up); north
-// in gold.
-void Compass(void* viewport, float cx, float cy, float r, float north)
+float ButtonX(int glyph)
 {
-    const float band = r + kRingMid;
-    for (int k = 0; k < 4; ++k)
-        Badge(viewport, k, cx, cy, band, north + kPi * 0.5f * k, k == 0 ? 0xFFFFC83C : 0xFFE6E8EA);
-}
-
-// The zoom buttons: on the frame between E and S (radians clockwise from the top).
-constexpr float kZoomInAngle = 2.0f * 3.14159265f * 125.0f / 360.0f;
-constexpr float kZoomOutAngle = 2.0f * 3.14159265f * 150.0f / 360.0f;
-constexpr float kButtonRadius = 11.0f;
-
-bool ZoomInAvailable()
-{
-    return g_zoom < kZoomMax;
-}
-
-bool ZoomOutAvailable()
-{
-    return g_zoom > kZoomMin;
+    return kButtonIn + (glyph == kGlyphPlus ? 0.0f : kButtonStep);
 }
 
 void ZoomButtons(void* viewport, float cx, float cy, float r)
 {
-    const float band = r + kRingMid;
-    Badge(viewport, kGlyphPlus, cx, cy, band, kZoomInAngle, ZoomInAvailable() ? 0xFF28D2BE : 0xFF5A6066);
-    Badge(viewport, kGlyphMinus, cx, cy, band, kZoomOutAngle, ZoomOutAvailable() ? 0xFF28D2BE : 0xFF5A6066);
+    if (!g_badgeArt.tex)
+        PaintBadge();
+    for (int k = 0; k < kGlyphs; ++k) {
+        const float x = std::round(cx + r - ButtonX(k)) - 16.0f, y = std::round(cy + r - kButtonIn) - 16.0f;
+        const bool more = k == kGlyphPlus ? g_zoom < kZoomMax : g_zoom > kZoomMin;
+        Blit(viewport, g_badgeArt.tex, x, y, 32.0f, 32.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFF);
+        Blit(viewport, g_glyphs, x, y, 32.0f, 32.0f, static_cast<float>(k) / kGlyphs, static_cast<float>(k + 1) / kGlyphs, 1.0f,
+             more ? 0xFF28D2BE : 0xFF5A6066);
+    }
 }
 
 void Arrow(void* viewport, float cx, float cy, float size, float heading, uint32_t fill, uint32_t edge)
@@ -2216,43 +1846,15 @@ void BlitImage(void* viewport, const Image& img, float x, float y)
          img.w * k, img.h * k, 0xFFFFFFFF);
 }
 
-// The mission waypoint, when it's in your playfield: its marker where it is on the map, and *angle its
-// direction from the map's centre (radians clockwise from the top). False if there's none here. ppm: the
-// map's GUI units a metre.
-bool WaypointMarker(void* viewport, const void* n3, float ppm, float cx, float cy, float r, float* angle)
-{
-    uint32_t zone = 0;
-    float wx = 0.0f, wz = 0.0f, sx = 0.0f, sy = 0.0f;
-    if (!Waypoint(n3, &zone, &wx, &wz))
-        return false;
-    float dx, dz;
-    if (!WaypointOffset(n3, zone, wx, wz, &dx, &dz))
-        return false;
-    if (!(ppm > 0.0f))
-        return false;
-    sx = cx + (dx - g_pan.x) * ppm;
-    sy = cy - (dz - g_pan.z) * ppm;
-    const float ex = sx - cx, ey = sy - cy;
-    if (ex * ex + ey * ey <= (r - 6.0f) * (r - 6.0f))
-        DrawCell(viewport, g_markerAtlas, kCellMission, sx, sy, 8.0f * g_zoom, 0.0f);
-    if (ex * ex + ey * ey < 1.0f)
-        return false; // right at the centre: no direction
-    *angle = std::atan2(ex, -ey);
-    return true;
-}
+// The mission's pointer: a gold triangle with a dark edge (16x16, smooth edges, painted pointing down), drawn turned.
+Art g_missionArt;
+constexpr int kPointerPx = 16;
+constexpr uint32_t kMissionRgb = 0xFFC83C;
 
-// The rim markers: triangles with a dark edge on the frame's ring. The heading marker (light) points in
-// from where you face, the mission marker (gold, as the N) points out toward the waypoint; the heading is
-// drawn last, over the other where they meet. Painted once each (16x16, smooth edges, pointing in), drawn
-// turned.
-Art g_headingArt, g_missionArt;
-constexpr int kHeadingPx = 16;
-constexpr uint32_t kHeadingRgb = 0xF4F6F8, kMissionRgb = 0xFFC83C;
-
-Art PaintRimMarker(const char* name, uint32_t rgb)
+Art PaintPointer(const char* name, uint32_t rgb)
 {
-    constexpr int S = kHeadingPx;
-    const float pts[3][2] = {{2.5f, 3.0f}, {13.5f, 3.0f}, {8.0f, 13.0f}}; // pointing down (in, at the top)
+    constexpr int S = kPointerPx;
+    const float pts[3][2] = {{2.5f, 3.0f}, {13.5f, 3.0f}, {8.0f, 13.0f}};
     auto depth = [&](float x, float y) { // how far inside all three edges
         float d = 1e9f;
         for (int i = 0; i < 3; ++i) {
@@ -2283,42 +1885,30 @@ Art PaintRimMarker(const char* name, uint32_t rgb)
     return art;
 }
 
-// A rim marker centred rr from the map's centre at `at` (radians clockwise from the top), turned by `turn`
-// more (0 = pointing in).
-void RimMarker(void* viewport, const Art& art, float cx, float cy, float rr, float at, float turn)
+// The mission waypoint, when it's in your playfield: its marker where it is, or off the map the pointer at the map's edge
+// on the way to it. ppm: the map's GUI units a metre.
+void WaypointMarker(void* viewport, const void* n3, float ppm, float cx, float cy, float r)
 {
-    if (!art.tex || !Begin(viewport, g_textured, art.tex))
+    uint32_t zone = 0;
+    float wx = 0.0f, wz = 0.0f, dx = 0.0f, dz = 0.0f;
+    if (!Waypoint(n3, &zone, &wx, &wz) || !WaypointOffset(n3, zone, wx, wz, &dx, &dz))
         return;
-    const float x = cx + std::sin(at) * rr, y = cy - std::cos(at) * rr;
-    const float c = std::cos(at + turn), sn = std::sin(at + turn), h = kHeadingPx * 0.5f;
-    auto pt = [&](float dx, float dy, float u, float v) { return V(x + dx * c - dy * sn, y + dx * sn + dy * c, 0xFFFFFFFF, u, v); };
+    const float ex = (dx - g_pan.x) * ppm, ey = -(dz - g_pan.z) * ppm;
+    if (InMap(ex, ey, 0.0f, 0.0f, r - 6.0f)) {
+        DrawCell(viewport, g_markerAtlas, kCellMission, cx + ex, cy + ey, 8.0f * g_zoom, 0.0f);
+        return;
+    }
+    if (!g_missionArt.tex)
+        g_missionArt = PaintPointer("clarity_minimap_mission", kMissionRgb);
+    if (!g_missionArt.tex || !Begin(viewport, g_textured, g_missionArt.tex))
+        return;
+    const float in = (r - 9.0f) / std::max(std::fabs(ex), std::fabs(ey)), x = cx + ex * in, y = cy + ey * in;
+    const float a = std::atan2(ex, -ey) + kPi; // (painted pointing down: turned around, it points out)
+    const float c = std::cos(a), sn = std::sin(a), h = kPointerPx * 0.5f;
+    auto pt = [&](float px, float py, float u, float v) { return V(x + px * c - py * sn, y + px * sn + py * c, 0xFFFFFFFF, u, v); };
     Vertex v[4] = {pt(-h, -h, 0.0f, 0.0f), pt(h, -h, 1.0f, 0.0f), pt(h, h, 1.0f, 1.0f), pt(-h, h, 0.0f, 1.0f)};
     RenderFan(*RenderInstance, kFvf, v, 4, 0);
     End(viewport, g_textured);
-}
-
-void HeadingMarker(void* viewport, float cx, float cy, float r, float heading)
-{
-    if (!g_headingArt.tex)
-        g_headingArt = PaintRimMarker("clarity_minimap_heading", kHeadingRgb);
-    RimMarker(viewport, g_headingArt, cx, cy, r + kRingMid, heading, 0.0f); // on the ring
-}
-
-void MissionMarker(void* viewport, float cx, float cy, float r, float angle)
-{
-    if (!g_missionArt.tex)
-        g_missionArt = PaintRimMarker("clarity_minimap_mission", kMissionRgb);
-    RimMarker(viewport, g_missionArt, cx, cy, r + kRingMid, angle, kPi); // on the ring; turned around: pointing out
-}
-
-// The frame: its painting for this size (made again when the size changes), drawn 1:1.
-void Frame(void* viewport, float left, float top, int w, int h, float r)
-{
-    if (!g_frameArt.tex || g_frameArt.w != w || g_frameArt.h != h)
-        PaintFrame(w, h, r);
-    const float k = 1.0f / g_frameArt.size;
-    Blit(viewport, g_frameArt.tex, std::round(left), std::round(top), static_cast<float>(w), static_cast<float>(h), 0.0f,
-         w * k, h * k, 0xFFFFFFFF);
 }
 
 // The lifts on your floor, and where you came in (in a dungeon with lifts).
@@ -2330,7 +1920,7 @@ void Lifts(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, fl
         marks.insert(marks.begin(), rooms::LiftAt{rooms::LiftKind::Exit, g_trip.entrance, g_trip.entryFloor});
     for (const rooms::LiftAt& l : marks) {
         const float x = cx + (l.at.x - me.x) * ppm, y = cy - (l.at.z - me.z) * ppm;
-        if (l.floor != floor || (x - cx) * (x - cx) + (y - cy) * (y - cy) > (r - 8.0f) * (r - 8.0f))
+        if (l.floor != floor || !InMap(x, y, cx, cy, r - 7.0f))
             continue;
         const bool sided = l.kind == rooms::LiftKind::Up || l.kind == rooms::LiftKind::Down;
         const bool back = l.kind == rooms::LiftKind::Exit || (sided && g_trip.onward != rooms::LiftKind::Other && l.kind != g_trip.onward);
@@ -2359,8 +1949,7 @@ void __fastcall Render(void* view, void* /*edx*/, void* viewport, float /*alpha*
     }
     g_opacity = std::clamp(Cfg().minimap.opacity, 0.2f, 1.0f);
     const float cx = screen.left + w * 0.5f, cy = screen.top + h * 0.5f;
-    const float r = std::min(w, h) * 0.5f - kFramePx - kMarginPx;
-    Disc(viewport, cx, cy, r, 0xFF000000);
+    const float r = std::min(w, h) * 0.5f;
     // Where you are and which way you face, as the game's map window: (0, 0, 1) turned by your
     // rotation; on the map (north up) the arrow turns by atan2(x, z).
     const void* n3 = N3Instance();
@@ -2376,13 +1965,10 @@ void __fastcall Render(void* view, void* /*edx*/, void* viewport, float /*alpha*
             heading = std::atan2(f.x, f.z);
     }
     const uint8_t* md = g_mapData ? static_cast<const uint8_t*>(*g_mapData) : nullptr;
-    float youX = cx, youY = cy; // where you are on the screen
-    float localPpm = 0.0f;
-    if (md && n3) {
+    if (md && n3 && Indoors(md)) {
         const float mapScale = At<float>(md, kMdMapScale);
         const float ppm = (mapScale > 0.1f && mapScale < 100.0f ? 4.0f / mapScale : 2.0f) * g_zoom;
         g_ppmX = g_ppmZ = ppm;
-        localPpm = ppm;
         if (g_panning) {
             g_panMe = me;
         } else if ((g_pan.x != 0.0f || g_pan.z != 0.0f) &&
@@ -2390,30 +1976,17 @@ void __fastcall Render(void* view, void* /*edx*/, void* viewport, float /*alpha*
             g_pan = Pan{}; // you moved: centred on you again
         }
         const game::Vec3 centre{me.x + g_pan.x, me.y, me.z + g_pan.z}; // the map's centre
-        if (At<void*>(md, kMdGround)) {
-            Ground(viewport, md, centre, cx, cy, r, ppm);
-        } else {
-            Rooms(viewport, md, centre, cx, cy, r, ppm);
-            Walls(viewport, md, centre, cx, cy, r, ppm);
-            RouteLines(viewport, md, centre, cx, cy, r, ppm);
-            Lifts(viewport, md, centre, cx, cy, r, ppm);
-        }
+        Walls(viewport, md, centre, cx, cy, r, ppm);
+        RouteLines(viewport, md, centre, cx, cy, r, ppm);
+        Lifts(viewport, md, centre, cx, cy, r, ppm);
         Markers(viewport, md, centre, cx, cy, r, ppm);
-        youX = cx - g_pan.x * ppm;
-        youY = cy + g_pan.z * ppm;
+        WaypointMarker(viewport, n3, ppm, cx, cy, r);
+        const float youX = cx - g_pan.x * ppm, youY = cy + g_pan.z * ppm; // where you are on the screen
+        if (InMap(youX, youY, cx, cy, r - 5.0f))
+            PlayerArrow(viewport, youX, youY, heading);
     }
-    float wpAngle = 0.0f;
-    const bool waypoint = n3 && WaypointMarker(viewport, n3, localPpm, cx, cy, r, &wpAngle);
-    if ((youX - cx) * (youX - cx) + (youY - cy) * (youY - cy) <= (r - 3.0f) * (r - 3.0f))
-        PlayerArrow(viewport, youX, youY, heading);
-    Frame(viewport, screen.left, screen.top, static_cast<int>(std::lround(w)), static_cast<int>(std::lround(h)), r);
-    Compass(viewport, cx, cy, r, 0.0f);
-    ZoomButtons(viewport, cx, cy, r);
-    if (waypoint)
-        MissionMarker(viewport, cx, cy, r, wpAngle);
-    if (n3)
-        HeadingMarker(viewport, cx, cy, r, heading);
-    DepthDisc(viewport, cx, cy, r + kFramePx);
+    if (g_hover)
+        ZoomButtons(viewport, cx, cy, r);
     ResetMaterial(viewport);
 }
 
@@ -2428,7 +2001,7 @@ bool Create(float k)
     memset(g_map.window, 0, kWindowAlloc);
     memset(g_map.view, 0, kViewAlloc);
     const float px = std::clamp(Cfg().minimap.size, 80.0f, 600.0f);
-    g_map.gw = (px + 2.0f * (kFramePx + kMarginPx)) * k;
+    g_map.gw = px * k;
     const TempString empty("");
     const GuiRect frame{0.0f, 0.0f, g_map.gw - 1.0f, g_map.gw - 1.0f};
     WindowCtor(g_map.window, &frame, empty.buf, empty.buf, kWindowStyle, kWindowFlags);
@@ -2459,99 +2032,7 @@ bool Create(float k)
     return true;
 }
 
-// While the minimap is on it takes the game's local map's place: the GUI module "map_window"
-// (GUIModuleActivator_c, GUI 0x1002E537), whose DValue of that name is whether it's open (the toolbar's
-// Map button, 0x100726B3, and the key toggle it; the game keeps it per character). Its handler
-// (SIG_LOCAL_MAP_TOGGLE) is hooked so it makes no window then: each call (a press of the button or the key)
-// shows or hides the minimap instead, kept in [Minimap] Shown, the same for every character ([Minimap]
-// Enable stays as it is). When the minimap starts replacing it, a game window open from before is closed
-// (and opened again when the minimap stops, if the game still has it open); turning the minimap on in the
-// options shows it. Without the hook, the game's window is closed after it opens and the minimap always
-// shows. The planet map ("planetmap_window") is left alone.
-bool g_loggedGameMap = false;
-using MapToggleFn = void(__thiscall*)(void* self, void* module, bool open);
-MapToggleFn g_origMapToggle = nullptr;
-void* g_toggleSelf = nullptr;   // the handler's this and module, from its last call
-void* g_toggleModule = nullptr;
-bool g_replacing = false;       // the minimap replaces the game's local map (as of the last tick)
-bool g_enableSeen = false;      // [Minimap] Enable as of the last tick
-bool g_shown = true;            // the minimap is shown (the map button / key)
-int g_shownSeen = -1;           // [Minimap] Shown as last taken (-1: not yet)
-
-void SetShown(bool shown)
-{
-    g_shown = shown;
-    WritePrivateProfileStringW(L"Minimap", L"Shown", shown ? L"1" : L"0", ConfigPath().c_str());
-    g_shownSeen = Cfg().minimap.shown ? 1 : 0; // as a drag: the old value isn't a change to take
-}
-
-bool Replacing()
-{
-    return Cfg().minimap.enable && !g_disabled && InGame();
-}
-
-void __fastcall Hook_MapToggle(void* self, void* /*edx*/, void* module, bool open)
-{
-    g_toggleSelf = self;
-    g_toggleModule = module;
-    if (Replacing()) {
-        SetShown(!g_shown); // the button / key shows or hides the minimap
-        return;
-    }
-    g_origMapToggle(self, module, open);
-}
-
-bool GameMapOpen()
-{
-    alignas(8) uint8_t name[0x40] = {}, value[0x40] = {};
-    StringCtor(name, "map_window");
-    GetDValue(value, name, false);
-    const bool open = VariantAsBool(value);
-    VariantDtor(value);
-    StringDtor(name);
-    return open;
-}
-
-void SetGameMapOpen(bool open)
-{
-    alignas(8) uint8_t name[0x40] = {}, value[0x40] = {};
-    StringCtor(name, "map_window");
-    VariantBool(value, open);
-    SetDValue(name, value);
-    VariantDtor(value);
-    StringDtor(name);
-}
-
-// Each tick: whether the minimap is to show.
-bool MinimapWanted()
-{
-    const MinimapConfig& cfg = Cfg().minimap;
-    if ((cfg.shown ? 1 : 0) != g_shownSeen) { // Clarity.ini (re)read
-        g_shownSeen = cfg.shown ? 1 : 0;
-        g_shown = cfg.shown;
-    }
-    const bool replacing = Replacing();
-    const bool turnedOn = cfg.enable && !g_enableSeen && InGame(); // ticked in the options, in game
-    g_enableSeen = cfg.enable;
-    if (!g_origMapToggle) { // no hook: the game's window closed after it opens
-        if (replacing && GameMapOpen()) {
-            SetGameMapOpen(false);
-            if (!g_loggedGameMap) {
-                g_loggedGameMap = true;
-                Log("[minimap] the game's local map window closed (the minimap replaces it)");
-            }
-        }
-        return replacing;
-    }
-    if (replacing != g_replacing) {
-        g_replacing = replacing;
-        if (g_toggleSelf && GameMapOpen()) // the game's window out of the way, or back
-            g_origMapToggle(g_toggleSelf, g_toggleModule, !replacing);
-        if (turnedOn && !g_shown)
-            SetShown(true);
-    }
-    return replacing && g_shown;
-}
+settings::Switch g_switch{"CLR_MmEnable", [](const Config& c) { return c.minimap.enable; }};
 
 // Window coordinates (GUI units) per client pixel, and the screen size in GUI units.
 float GuiPerPx(HWND hwnd, GuiPoint* screen)
@@ -2563,36 +2044,53 @@ float GuiPerPx(HWND hwnd, GuiPoint* screen)
     return cw > 0 && screen->x > 0.0f ? screen->x / cw : 1.0f;
 }
 
+// A client-area point is over the minimap: the GUI's window under the mouse is ours.
+bool Over(HWND hwnd, int px, int py)
+{
+    if (!g_map.window || !g_wc || !SafeIsVisible(g_map.window) || MouseWindow(g_wc) != g_map.window)
+        return false;
+    GuiPoint screen{};
+    const float k = GuiPerPx(hwnd, &screen);
+    const float dx = px * k - g_map.x, dy = py * k - g_map.y;
+    return dx >= 0.0f && dy >= 0.0f && dx < g_map.gw && dy < g_map.gw;
+}
+
 void Update(HWND hwnd)
 {
     void* wc = WindowController();
     if (wc != g_wc) {
         Forget();
-        g_hiddenCompass = nullptr;
         g_wc = wc;
     }
     if (!wc)
         return;
-    SyncGameCompass(wc, Replacing());
     if (g_map.window && (!InWindowList(wc, g_map.window) || *static_cast<void**>(g_map.window) != g_map.windowVtable)) {
         Log("[minimap] the window was removed by the game - making it again");
         Forget();
     }
     const MinimapConfig& cfg = Cfg().minimap;
-    const bool on = MinimapWanted();
-    if (!on) {
+    const bool on = g_switch.On() && !g_disabled && InGame();
+    const uint8_t* md = on && g_mapData ? static_cast<const uint8_t*>(*g_mapData) : nullptr;
+    const DWORD now = GetTickCount();
+    const bool due = now - g_markersAt >= kMarkersEveryMs;
+    const void* n3 = on && due ? N3Instance() : nullptr;
+    if (n3) { // (outdoors too: it's how the way through a dungeon knows you've been out)
+        g_markersAt = now;
+        float pos[3] = {};
+        CharPosition(n3, pos);
+        UpdatePlan(md, game::Vec3{pos[0], pos[1], pos[2]});
+    }
+    if (!md || !Indoors(md)) {
+        g_hover = false;
         if (g_map.window && SafeIsVisible(g_map.window))
             SafeShow(g_map.window, false);
         return;
     }
     if (!g_flat) {
         g_flat = MakeBlob(Blob::Flat);
-        g_depth = MakeBlob(Blob::Depth);
         g_textured = MakeBlob(Blob::Textured);
-        g_rooms = MakeBlob(Blob::Rooms);
-        g_multiply = MakeBlob(Blob::Multiply);
-        g_compass = MakeCompass();
-        if (!g_flat || !g_depth || !g_textured || !g_rooms || !g_multiply) {
+        g_glyphs = MakeGlyphs();
+        if (!g_flat || !g_textured) {
             Log("[minimap] render states couldn't be made - minimap off");
             g_disabled = true;
             return;
@@ -2634,16 +2132,10 @@ void Update(HWND hwnd)
         g_zoomSeen = cfg.zoom;
         g_zoom = std::clamp(cfg.zoom, kZoomMin, kZoomMax);
     }
-    const DWORD now = GetTickCount();
-    if (now - g_markersAt >= kMarkersEveryMs) {
-        g_markersAt = now;
-        if (const void* n3 = N3Instance()) {
-            RefreshMarkers(n3);
-            float pos[3] = {};
-            CharPosition(n3, pos);
-            UpdatePlan(g_mapData ? static_cast<const uint8_t*>(*g_mapData) : nullptr, game::Vec3{pos[0], pos[1], pos[2]});
-        }
-    }
+    if (n3)
+        RefreshMarkers(n3);
+    POINT mouse{};
+    g_hover = GetCursorPos(&mouse) && ScreenToClient(hwnd, &mouse) && Over(hwnd, mouse.x, mouse.y);
 }
 
 // --- dragging -------------------------------------------------------------------------------
@@ -2659,46 +2151,18 @@ bool g_dragging = false;
 POINT g_dragMouse{};
 float g_dragX = 0.0f, g_dragY = 0.0f;
 
-// Over the minimap: the GUI's window under the mouse is ours, and the point is inside its round frame.
-bool Over(HWND hwnd, LPARAM lp)
-{
-    if (!g_map.window || !g_wc || !SafeIsVisible(g_map.window) || MouseWindow(g_wc) != g_map.window)
-        return false;
-    GuiPoint screen{};
-    const float k = GuiPerPx(hwnd, &screen);
-    const float gx = static_cast<short>(LOWORD(lp)) * k, gy = static_cast<short>(HIWORD(lp)) * k;
-    const float r = g_map.gw * 0.5f;
-    const float dx = gx - (g_map.x + r), dy = gy - (g_map.y + r);
-    return dx * dx + dy * dy <= r * r;
-}
-
-// Where a client-area point is, in GUI units relative to the minimap's centre; the map's radius too.
-bool Relative(HWND hwnd, int px, int py, float* dx, float* dy, float* mapR)
-{
-    if (!g_map.window || !g_wc || !SafeIsVisible(g_map.window))
-        return false;
-    GuiPoint screen{};
-    const float k = GuiPerPx(hwnd, &screen);
-    const float half = g_map.gw * 0.5f;
-    *dx = px * k - (g_map.x + half);
-    *dy = py * k - (g_map.y + half);
-    *mapR = half - kFramePx - kMarginPx;
-    return true;
-}
-
 // The button under a client-area point: +1 zoom in, -1 out, 0 none.
-int ButtonAt(HWND hwnd, LPARAM lp)
+int ButtonAt(HWND hwnd, int px, int py)
 {
-    float dx, dy, r;
-    if (!Over(hwnd, lp) || !Relative(hwnd, static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)), &dx, &dy, &r))
+    if (!Over(hwnd, px, py))
         return 0;
-    const float band = r + kRingMid;
-    const float hit = (kButtonRadius + 2.0f) * (kButtonRadius + 2.0f);
-    auto onButton = [&](float a) {
-        const float bx = std::sin(a) * band, by = -std::cos(a) * band;
-        return (dx - bx) * (dx - bx) + (dy - by) * (dy - by) <= hit;
-    };
-    return onButton(kZoomInAngle) ? 1 : onButton(kZoomOutAngle) ? -1 : 0;
+    GuiPoint screen{};
+    const float k = GuiPerPx(hwnd, &screen);
+    const float right = g_map.x + g_map.gw - px * k, bottom = g_map.y + g_map.gw - py * k;
+    for (int g = 0; g < kGlyphs; ++g)
+        if (std::hypot(right - ButtonX(g), bottom - kButtonIn) <= kButtonRadius + 1.0f)
+            return g == kGlyphPlus ? 1 : -1;
+    return 0;
 }
 
 // One zoom step (25 percentage points) in or out, on the 25% grid; saved to [Minimap] Zoom.
@@ -2763,13 +2227,13 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
     case WM_LBUTTONDOWN:
         if (g_dragging || (wp & (MK_RBUTTON | MK_SHIFT | MK_CONTROL)))
             return false;
-        if (const int b = ButtonAt(hwnd, lp)) {
+        if (const int b = ButtonAt(hwnd, static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)))) {
             Zoom(b);
             g_swallowUp = true;
             *result = 0;
             return true;
         }
-        if (!Over(hwnd, lp))
+        if (!Over(hwnd, static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))))
             return false;
         if (Cfg().minimap.locked) { // locked: dragging moves the map, a click centres it on you
             g_panning = true;
@@ -2911,17 +2375,6 @@ void ClippedImage(void* viewport, const Image& img, float x, float y, uint32_t a
     ClippedQuad(viewport, img.tex, argb, x, y, x + img.w, y + img.h, 0.0f, 0.0f, img.w * k, img.h * k, cl, ct, cr, cb);
 }
 
-// The GUI's depth over a rectangle, nothing drawn (as DepthDisc).
-void DepthRect(void* viewport, float l, float t, float r, float b)
-{
-    if (!Begin(viewport, g_depth, nullptr))
-        return;
-    Vertex v[4] = {Vertex{l, t, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}, Vertex{r, t, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f},
-                   Vertex{r, b, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}, Vertex{l, b, kGuiZ, kGuiRhw, 0, 0.0f, 0.0f}};
-    RenderFan(*RenderInstance, kFvf, v, 4, 0);
-    End(viewport, g_depth);
-}
-
 constexpr size_t kAreaTilesMax = 900; // scaled down (to 10%), a detailed level's tiles in sight can be hundreds
 constexpr int kAreaTilesPerFrame = 3; // tiles read and decoded a frame: no hitch when a level first shows
 
@@ -3054,6 +2507,11 @@ bool PlanetSpot(int* map, uint32_t* zone, float* x, float* z)
     return true;
 }
 
+void Toggle()
+{
+    g_switch.Set(!g_switch.On());
+}
+
 bool Install()
 {
     if (!ResolveAll()) {
@@ -3066,11 +2524,7 @@ bool Install()
     if (uint8_t* get = FindUnique(SIG_MAPDATA_GET, "MapData_c getter"))
         g_mapData = *reinterpret_cast<void***>(get + 2);
     else
-        Log("[minimap] MapData_c not found - no map, only the frame");
-    if (uint8_t* toggle = FindUnique(SIG_LOCAL_MAP_TOGGLE, "local map window handler"))
-        InstallHook("GUIModuleActivator_c map_window handler", toggle, &Hook_MapToggle, &g_origMapToggle);
-    else
-        Log("[minimap] the game's local map handler not found - its window is closed after it opens");
+        Log("[minimap] MapData_c not found - no minimap");
     wndproc::Add(&OnMessage, "minimap");
     Log("[minimap] ready (MapData_c at %p)", static_cast<void*>(g_mapData));
     return true;

@@ -1,5 +1,6 @@
 #include "dock.h"
 
+#include "config.h"
 #include "gui.h"
 #include "hooks.h"
 #include "log.h"
@@ -7,6 +8,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace prk::dock {
@@ -399,6 +401,68 @@ bool HookMenu()
 }
 
 } // namespace
+
+namespace {
+
+constexpr DWORD kSettleMs = 3000; // in game this long: the interface is made and the character's settings are read
+constexpr DWORD kClosedMs = 1500; // gone this long while in game: the player closed it
+
+void Save(Kept& k, bool open)
+{
+    k.want = open;
+    k.goneAt = 0;
+    WritePrivateProfileStringW(k.section, L"Shown", open ? L"1" : L"0", ConfigPath().c_str());
+}
+
+} // namespace
+
+void Toggle(Kept& k)
+{
+    if (k.alive()) {
+        k.close();
+        Save(k, false);
+        return;
+    }
+    k.open();
+    if (k.alive())
+        Save(k, true);
+}
+
+void Tick(Kept& k)
+{
+    const DWORD now = std::max<DWORD>(GetTickCount(), 1);
+    if (!gui::InGame()) {
+        k.inAt = k.goneAt = 0;
+        return;
+    }
+    if (!k.inAt)
+        k.inAt = now;
+    if (now - k.inAt < kSettleMs)
+        return;
+    const bool alive = k.alive();
+    if (k.epoch != CharacterEpoch()) { // another character: as it left it
+        k.epoch = CharacterEpoch();
+        k.want = ConfigReadInt(k.section, L"Shown", 0) != 0;
+        k.goneAt = 0;
+        if (k.want && !alive)
+            k.open();
+        else if (!k.want && alive)
+            k.close();
+        return;
+    }
+    if (!k.want || alive) {
+        k.goneAt = 0;
+        return;
+    }
+    if (now - k.inAt < kSettleMs + 500) { // back in as the same character
+        k.open();
+        return;
+    }
+    if (!k.goneAt)
+        k.goneAt = now;
+    else if (now - k.goneAt >= kClosedMs)
+        Save(k, false);
+}
 
 void AddMenuToggle(Window& w, const char* label, bool (*get)(), void (*set)(bool))
 {

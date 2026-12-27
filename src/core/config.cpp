@@ -209,6 +209,12 @@ const char kDefaultIni[] =
     "; Key that hides the game's interface (windows, chat, bars) and shows it again; nameplates and\n"
     "; floating text stay. Ctrl, Shift, Alt and a letter, digit or F1-F12, e.g. Ctrl+Shift+U. Empty = no key.\n"
     "HideUiKey=Ctrl+Shift+U\n"
+    "; Keys that turn the minimap and the raid frames on / off, and open / close the damage meter and the friends\n"
+    "; list; each character keeps what it last had. The game doesn't get these keys. Empty = no key.\n"
+    "MinimapKey=Alt+M\n"
+    "RaidFramesKey=Alt+R\n"
+    "DamageMeterKey=Alt+D\n"
+    "FriendsKey=Alt+F\n"
     "\n"
     "[Effects]\n"
     "; 1 = hide the glowing smoke under the alien ships (ICC Shuttleport, Serenity Islands...; very heavy on the GPU)\n"
@@ -239,12 +245,11 @@ const char kDefaultIni[] =
     "Debug=0\n"
     "\n"
     "[Minimap]\n"
-    "; 1 = a round minimap (drag it with the left mouse button unless Locked=1)\n"
+    "; 1 = a minimap while you're indoors (drag it with the left mouse button unless Locked=1). The game's own map\n"
+    "; and compass stay as they are.\n"
     "Enable=0\n"
     "Locked=0\n"
-    "; 1 = shown, 0 = hidden (the game's map button and key show and hide it; per character)\n"
-    "Shown=1\n"
-    "; The map's diameter in pixels (80-600) and its opacity (0.2-1)\n"
+    "; The map's side in pixels (80-600) and its opacity (0.2-1)\n"
     "Size=200\n"
     "Opacity=1\n"
     "; Zoom: 1 = the game's own map scale (0.75-1.5); the + / - buttons on the map change it by 0.25\n"
@@ -252,6 +257,20 @@ const char kDefaultIni[] =
     "; Where it is (saved when you drag it); -1 = the top-right corner\n"
     "X=-1\n"
     "Y=-1\n"
+    "\n"
+    "[RaidFrames]\n"
+    "; 1 = while you're in a raid, everyone in it: health, nano, a column a team; click one to target them\n"
+    "Enable=1\n"
+    "; 1 = they can't be dragged\n"
+    "Locked=0\n"
+    "; Their size (0.7-1.5)\n"
+    "Scale=1\n"
+    "; Where they are (saved when you drag them); -1 = the left side of the screen\n"
+    "X=-1\n"
+    "Y=-1\n"
+    "; How wide their box is, in pixels (saved when you drag its corner): the teams go on in further rows below when they\n"
+    "; don't fit side by side; 0 = six side by side\n"
+    "Width=0\n"
     "\n"
     "[ActionBars]\n"
     "; 1 = Clarity's action bars: the game's shortcut bars in Clarity's style (the game's options set how many)\n"
@@ -629,11 +648,19 @@ void LoadConfig()
 
     {
         InterfaceConfig& ui = g_bufs[next].ui;
-        wchar_t key[64];
-        ReadString(L"Interface", L"HideUiKey", L"Ctrl+Shift+U", key, 64);
-        ui.hideUi = ParseHotkey(key);
-        if (key[0] && !ui.hideUi.vk)
-            Log("[cfg] HideUiKey '%ls' not understood - no key", key);
+        auto read = [](const wchar_t* name, const wchar_t* def) {
+            wchar_t key[64];
+            ReadString(L"Interface", name, def, key, 64);
+            const Hotkey k = ParseHotkey(key);
+            if (key[0] && !k.vk)
+                Log("[cfg] %ls '%ls' not understood - no key", name, key);
+            return k;
+        };
+        ui.hideUi = read(L"HideUiKey", L"Ctrl+Shift+U");
+        ui.minimap = read(L"MinimapKey", L"Alt+M");
+        ui.raidFrames = read(L"RaidFramesKey", L"Alt+R");
+        ui.meter = read(L"DamageMeterKey", L"Alt+D");
+        ui.friends = read(L"FriendsKey", L"Alt+F");
     }
 
     {
@@ -667,13 +694,23 @@ void LoadConfig()
         const MinimapConfig dm;
         m.enable = ReadFloat(L"Minimap", L"Enable", dm.enable) != 0.0f;
         m.locked = ReadFloat(L"Minimap", L"Locked", dm.locked) != 0.0f;
-        m.shown = ReadFloat(L"Minimap", L"Shown", dm.shown) != 0.0f;
         m.size = std::clamp(ReadFloat(L"Minimap", L"Size", dm.size), 80.0f, 600.0f);
         m.opacity = std::clamp(ReadFloat(L"Minimap", L"Opacity", dm.opacity), 0.2f, 1.0f);
         m.zoom = std::clamp(ReadFloat(L"Minimap", L"Zoom", dm.zoom), 0.75f, 1.5f);
         m.x = ReadFloat(L"Minimap", L"X", dm.x);
         m.y = ReadFloat(L"Minimap", L"Y", dm.y);
         m.debug = ReadFloat(L"Minimap", L"Debug", dm.debug) != 0.0f;
+    }
+
+    {
+        RaidFramesConfig& r = g_bufs[next].raidFrames;
+        const RaidFramesConfig dr;
+        r.enable = ReadFloat(L"RaidFrames", L"Enable", dr.enable) != 0.0f;
+        r.locked = ReadFloat(L"RaidFrames", L"Locked", dr.locked) != 0.0f;
+        r.scale = std::clamp(ReadFloat(L"RaidFrames", L"Scale", dr.scale), 0.7f, 1.5f);
+        r.x = ReadFloat(L"RaidFrames", L"X", dr.x);
+        r.y = ReadFloat(L"RaidFrames", L"Y", dr.y);
+        r.width = std::max(0, static_cast<int>(ReadFloat(L"RaidFrames", L"Width", static_cast<float>(dr.width))));
     }
 
     {

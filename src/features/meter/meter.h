@@ -14,6 +14,9 @@ namespace prk::meter {
 
 bool Install();
 
+// Opens / closes the window (its command, its key); kept per character ([DamageMeter] Shown). Game thread.
+void Toggle();
+
 // A combat event, as the combat-message function got it (game thread; target / attacker: n3Dynel_t*, may be null;
 // special: the special attack's name in the events that have one).
 void OnCombat(int event, uint8_t* target, int amount, uint8_t* attacker, const char* special, int hitType);

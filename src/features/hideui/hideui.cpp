@@ -11,6 +11,7 @@
 #include "../../core/config.h"
 #include "../../core/log.h"
 #include "../../core/wndproc.h"
+#include "../hotkeys/hotkeys.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -98,14 +99,6 @@ void* WcSprite(void* wc)
     return nullptr;
 }
 
-bool KeyMatches(const Hotkey& k, UINT msg, WPARAM wp, LPARAM lp)
-{
-    if (!k.vk || (msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN) || wp != k.vk || (lp & (1 << 30)))
-        return false; // (bit 30: auto-repeat)
-    const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, alt = GetKeyState(VK_MENU) < 0;
-    return ctrl == k.ctrl && shift == k.shift && alt == k.alt;
-}
-
 void Hide()
 {
     void* wc = g_windowController();
@@ -144,7 +137,7 @@ void Show()
 // The game window's messages: the key toggles, and still reaches the game.
 bool OnMessage(HWND /*hwnd*/, UINT msg, WPARAM wp, LPARAM lp, LRESULT* /*result*/)
 {
-    if (!KeyMatches(Cfg().ui.hideUi, msg, wp, lp))
+    if (!hotkeys::Matches(Cfg().ui.hideUi, msg, wp) || (lp & (1 << 30))) // (bit 30: auto-repeat)
         return false;
     if (g_hidden)
         Show();

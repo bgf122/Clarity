@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // Queries through Interfaces.dll's N3InterfaceModule_t (the GUI's own route to game data).
 namespace prk::n3 {
@@ -82,6 +83,22 @@ uint32_t PetOwner(const game::Identity& id);
 // Whether a character (its instance) is in your team, or anywhere in your raid (N3Msg_GetTeamMemberList); its name and its
 // profession, too.
 bool InMyTeam(uint32_t instance, std::string* name, int* profession);
+
+// Everyone in your raid, you too, team by team (0-5), as the game's raid window has them; empty when you aren't in one.
+struct RaidMember {
+    game::Identity id{};
+    std::string name;
+    int team = 0, level = 0, profession = 0;
+    bool leader = false; // the leader, as the client knows it (one)
+    bool inRange = false;   // the client has the character: its stats can be read (N3Msg_isDynelInTree)
+};
+std::vector<RaidMember> Raid();
+// What the leader does in the game's raid window (GUI 0x10102192, 0x101028C9): you're the leader; someone to another team
+// (0-5; the server decides); its menu's "Make X leader" and "Kick X".
+bool LeadsRaid();
+void MoveRaidMember(const game::Identity& id, int team);
+void MakeLeader(const game::Identity& id);
+void KickMember(const game::Identity& id);
 
 // GUI FontSystem_t::GetColor(ColorCode_e): the RGB the text renderer uses for a colour code.
 uint32_t ColorOf(int colorCode);

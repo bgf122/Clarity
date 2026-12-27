@@ -13,4 +13,7 @@ namespace prk::friends {
 
 bool Install();
 
+// Opens / closes the window (its command, its key); kept per character ([Friends] Shown). Game thread.
+void Toggle();
+
 } // namespace prk::friends

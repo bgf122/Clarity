@@ -2,7 +2,7 @@
 //
 // The content is one LayoutSpacer painted with gui::AttachPainted (cm_paint), repainted when a switch or the row under
 // the mouse changes. A click on a feature's row sets its option (settings::SetOption: applied by the next Flush, so the
-// Options window and Clarity.ini follow); the switch shows the new state at once (g_pending) until the settings have it.
+// Options window and Clarity.ini follow); the switch shows the new state at once (settings::Switch).
 #include "menu.h"
 
 #include "cm_paint.h"
@@ -35,37 +35,25 @@ namespace mp = paint;
 struct Feature {
     const wchar_t* name;
     const wchar_t* what;
-    const char* var;
-    bool (*get)(const Config&);
+    settings::Switch option;
 };
-const Feature kFeatures[] = {
-    {L"Floating Combat Text", L"Crisp damage, heal and nano numbers over the target", "CLR_FctEnable", [](const Config& c) { return c.fct.enable; }},
-    {L"Nameplates", L"Framed names, health bars on your targets", "CLR_NpEnable", [](const Config& c) { return c.np.enable; }},
-    {L"Frames", L"Your health and nano, fight target and nano target", "CLR_BarsEnable", [](const Config& c) { return c.bars.enable; }},
-    {L"Timer Bars Locked", L"The game's timer bars stay where you put them", "CLR_TimersLocked", [](const Config& c) { return c.bars.timersLocked; }},
-    {L"Minimap", L"A round map in place of the compass", "CLR_MmEnable", [](const Config& c) { return c.minimap.enable; }},
-    {L"Action Bars", L"The shortcut bars in one frame, with keys and XP", "CLR_AbEnable", [](const Config& c) { return c.actionBars.enable; }},
-    {L"Buff Frame", L"Buffs and debuffs with the time left", "CLR_BfEnable", [](const Config& c) { return c.buffs.enable; }},
-    {L"Missing Buff Alert", L"Icons for nano lines you're missing", "CLR_BfAlertEnable", [](const Config& c) { return c.buffs.alertEnable; }},
-    {L"Team Loot Popup", L"Need, Greed or Pass with a timer, and the results", "CLR_LootPopup", [](const Config& c) { return c.effects.lootPopup; }},
-    {L"Team Window Loot Options", L"The team's loot rule and your automatic passes", "CLR_TeamLoot", [](const Config& c) { return c.effects.teamLoot; }},
-    {L"Advanced Mission Terminal", L"Map, mission list and chosen reward", "CLR_MissionMap", [](const Config& c) { return c.effects.missionMap; }},
-    {L"Hide Alien Smoke", L"The heavy smoke under the alien ships", "CLR_HideShipSmoke", [](const Config& c) { return c.effects.hideShipSmoke; }},
-    {L"Alien Mission Map", L"Rooms in green on alien mission maps", "CLR_AlienMap", [](const Config& c) { return c.effects.alienMap; }},
+Feature g_features[] = {
+    {L"Floating Combat Text", L"Crisp damage, heal and nano numbers over the target", {"CLR_FctEnable", [](const Config& c) { return c.fct.enable; }}},
+    {L"Nameplates", L"Framed names, health bars on your targets", {"CLR_NpEnable", [](const Config& c) { return c.np.enable; }}},
+    {L"Frames", L"Your health and nano, fight target and nano target", {"CLR_BarsEnable", [](const Config& c) { return c.bars.enable; }}},
+    {L"Timer Bars Locked", L"The game's timer bars stay where you put them", {"CLR_TimersLocked", [](const Config& c) { return c.bars.timersLocked; }}},
+    {L"Minimap", L"Indoors: walls, lifts and the way on  (Alt+M)", {"CLR_MmEnable", [](const Config& c) { return c.minimap.enable; }}},
+    {L"Raid Frames", L"In a raid: everyone's health and nano, click to target  (Alt+R)", {"CLR_RfEnable", [](const Config& c) { return c.raidFrames.enable; }}},
+    {L"Action Bars", L"The shortcut bars in one frame, with keys and XP", {"CLR_AbEnable", [](const Config& c) { return c.actionBars.enable; }}},
+    {L"Buff Frame", L"Buffs and debuffs with the time left", {"CLR_BfEnable", [](const Config& c) { return c.buffs.enable; }}},
+    {L"Missing Buff Alert", L"Icons for nano lines you're missing", {"CLR_BfAlertEnable", [](const Config& c) { return c.buffs.alertEnable; }}},
+    {L"Team Loot Popup", L"Need, Greed or Pass with a timer, and the results", {"CLR_LootPopup", [](const Config& c) { return c.effects.lootPopup; }}},
+    {L"Team Window Loot Options", L"The team's loot rule and your automatic passes", {"CLR_TeamLoot", [](const Config& c) { return c.effects.teamLoot; }}},
+    {L"Advanced Mission Terminal", L"Map, mission list and chosen reward", {"CLR_MissionMap", [](const Config& c) { return c.effects.missionMap; }}},
+    {L"Hide Alien Smoke", L"The heavy smoke under the alien ships", {"CLR_HideShipSmoke", [](const Config& c) { return c.effects.hideShipSmoke; }}},
+    {L"Alien Mission Map", L"Rooms in green on alien mission maps", {"CLR_AlienMap", [](const Config& c) { return c.effects.alienMap; }}},
 };
-constexpr int kFeatureCount = static_cast<int>(sizeof kFeatures / sizeof kFeatures[0]);
-
-int g_pending[kFeatureCount]; // the switch's new state until the settings have it (-1: none)
-DWORD g_pendingAt[kFeatureCount];
-constexpr DWORD kPendingMs = 3000;
-
-bool IsOn(int i)
-{
-    const bool now = kFeatures[i].get(Cfg());
-    if (g_pending[i] >= 0 && ((g_pending[i] != 0) == now || GetTickCount() - g_pendingAt[i] > kPendingMs))
-        g_pending[i] = -1;
-    return g_pending[i] >= 0 ? g_pending[i] != 0 : now;
-}
+constexpr int kFeatureCount = static_cast<int>(sizeof g_features / sizeof g_features[0]);
 
 // --- the window -----------------------------------------------------------------------------------------------
 
@@ -103,8 +91,8 @@ void Paint()
     std::vector<mp::Feature> rows;
     std::vector<std::string> states;
     for (int i = 0; i < kFeatureCount; ++i) {
-        const bool on = IsOn(i);
-        rows.push_back({kFeatures[i].name, kFeatures[i].what, on});
+        const bool on = g_features[i].option.On();
+        rows.push_back({g_features[i].name, g_features[i].what, on});
         states.push_back(std::string(on ? "1" : "0") + (g_menu.hover == i ? "h" : ""));
     }
     if (!gui::AttachPainted(g_menu.surf, g_menu.content, mp::kW, mp::Height(kFeatureCount), g_menu.k))
@@ -196,11 +184,9 @@ int FeatureAt(int x, int y)
 
 void Switch(int i)
 {
-    const bool on = !IsOn(i);
-    g_pending[i] = on ? 1 : 0;
-    g_pendingAt[i] = GetTickCount();
-    settings::SetOption(kFeatures[i].var, on ? 1.0 : 0.0);
-    Log("[menu] %ls %s", kFeatures[i].name, on ? "on" : "off");
+    const bool on = !g_features[i].option.On();
+    g_features[i].option.Set(on);
+    Log("[menu] %ls %s", g_features[i].name, on ? "on" : "off");
 }
 
 // --- the command, the timer and the mouse ----------------------------------------------------------------------
@@ -263,8 +249,6 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
 
 bool Install()
 {
-    for (int& p : g_pending)
-        p = -1;
     if (!gui::Init("menu") || !dock::Init("menu") || !chat::Init() || !mp::EnsureFonts()) {
         Log("[menu] disabled");
         return false;

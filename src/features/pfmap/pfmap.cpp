@@ -62,14 +62,7 @@ void* Green()
     return g_green;
 }
 
-void __fastcall Hook_DrawTile(void* view, void* /*edx*/, void* viewport, void* texture, const void* uv,
-                              const void* rect, uint32_t argb)
-{
-    g_drawTile(view, viewport, RoomTileTexture(texture), uv, rect, argb);
-}
-
-} // namespace
-
+// The green one in place of an alien zone's 32x32 floor (or of every tile with AlienMapTest), else `texture`.
 void* RoomTileTexture(void* texture)
 {
     const EffectsConfig& cfg = Cfg().effects;
@@ -84,6 +77,14 @@ void* RoomTileTexture(void* texture)
     }
     return texture;
 }
+
+void __fastcall Hook_DrawTile(void* view, void* /*edx*/, void* viewport, void* texture, const void* uv,
+                              const void* rect, uint32_t argb)
+{
+    g_drawTile(view, viewport, RoomTileTexture(texture), uv, rect, argb);
+}
+
+} // namespace
 
 bool Install()
 {

@@ -38,14 +38,20 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
 
   The pictures are drawn by Clarity's own code; the names and values in them are examples.
 
-- **Minimap** (off by default: Options > Clarity > Minimap): a round map in place of the game's local map.
-  - It draws what the game's local map draws, at the same scale: dungeon rooms, outdoor ground, and the same markers and arrows. They update as often as the game's do.
-  - A compass on its frame: N, E, S and W, a light marker on the outer rim pointing the way you face, and a gold marker on the inner ring pointing at your mission when it's in the same playfield.
-  - **+ / −** zoom from 75% to 150%.
-  - Indoors, walls round every room on your floor, been in or not, open at the doors; closed-off areas, such as the inside of rock, are left out. In missions with several floors, badges for the lifts (up, down, boss) and the way out, and the shortest way as dashed lines: teal onward (the lift going the way the first floor's does, or the boss's), amber back (the other lift, or out).
+- **Minimap** (off by default: Alt+M, or Options > Clarity > Minimap): the rooms around you as lines over the world, without a frame, a floor or a background. Only indoors; the game's own map and compass stay as they are.
+  - The outline of every room on your floor, been in or not, open at the doors. Parts you can't get to, such as the inside of rock, are outlined dimmer.
+  - The same markers and arrows as on the game's local map, and a gold pointer at the edge towards your mission.
+  - In missions with several floors, badges for the lifts (up, down, boss) and the way out, and the shortest way as dashed lines: teal onward (the lift going the way the first floor's does, or the boss's), amber back (the other lift, or out).
+  - **+ / −** zoom from 75% to 150%; they show while the mouse is over the map.
   - Drag it to move it. Once it's locked, dragging inside it looks around, and a click centres it on you again.
-  - The game's map button and key show and hide it, and its own local map window stays closed. The planet map still opens.
   - Settings: Enabled, Locked, Size and Opacity.
+
+- **Raid frames** (on by default: Alt+R, or Options > Clarity > Raid Frames): while you're in a raid, everyone in it, a column a team.
+  - Each member's profession, name, health and nano. The leader is in gold, your target has a gold edge, and those too far away for the game to know their health are grey.
+  - Click someone to target them. Drag the frames to move them, or the box's corner to set its width: the teams fill it side by side and go on in rows below. Lock them in Options when they're where you want them. `/raidframes test` shows a made-up raid, to place them without one.
+  - If you lead the raid: drag someone to another team, or right-click them to make them leader (those in team 1) or kick them, as in the game's raid window. The box then moves by its team headings and edges.
+
+- **Keys**: Alt+M minimap, Alt+R raid frames, Alt+D damage meter, Alt+F friends. What you switch on or off stays that way for the character, also after logging out. The keys are set in Clarity.ini (`[Interface]`).
 
 - **Action bars** (off by default: Options > Clarity > Action Bars): the game's shortcut bars in Clarity's look.
   - The game's options still decide how many bars there are, and every slot works as before: drag and drop, use, cooldowns, tooltips.
@@ -118,7 +124,9 @@ Open **Options → Clarity** in game, or edit `Clarity.ini` while the game runs:
 - `[Nameplates]`: on/off, style, sizes, opacity, overlapping, which plates (players, NPCs, pets), and the Modern style's options;
 - `[Bars]`: the frames: on/off, locked, size, and where each frame is; the timer bars: locked and where they are;
 - `[Effects]`: hiding the alien smoke, other scenery effects by id, the alien mission map's green rooms, and the advanced mission terminal layout;
-- `[Minimap]`: on/off, locked, shown, size, opacity, zoom, where it is, and the way through the last mission;
+- `[Interface]`: the keys;
+- `[RaidFrames]`: on/off, locked, size, and where they are;
+- `[Minimap]`: on/off, locked, size, opacity, zoom, where it is, and the way through the last mission;
 - `[ActionBars]`: on/off, locked, how many bars sit in the frame, hiding empty slots, hotkeys, XP bars, and where the frame is;
 - `[Buffs]`: on/off, locked, shown, opacity, direction, and where the frame is and how big; the missing buff alert: on/off, locked, size (each character keeps its own, with what it watches and where the boxes are, in `Prefs/<account>/Char<id>/Clarity.ini`).
 

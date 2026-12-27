@@ -150,6 +150,8 @@ struct Hotkey {
 
 struct InterfaceConfig {
     Hotkey hideUi; // hides the game's interface and shows it again ([Interface] HideUiKey)
+    // These turn a feature on / off or open / close its window, and what they set is saved with the character.
+    Hotkey minimap, raidFrames, meter, friends; // MinimapKey, RaidFramesKey, DamageMeterKey, FriendsKey
 };
 
 // Scenery effects left out ([Effects]); ids are Setupf/gfxtweak.bin's.
@@ -168,16 +170,24 @@ struct EffectsConfig {
     bool debug = false; // log each scenery effect id once, each map room-tile size, the mission map's missions
 };
 
-// The round minimap ([Minimap]).
+// The minimap ([Minimap]): only indoors, beside the game's own map and compass.
 struct MinimapConfig {
     bool enable = false;
     bool locked = false;     // can't be dragged
-    bool shown = true;       // shown or hidden (the game's map button / key switches)
-    float size = 200.0f;     // the map's diameter, pixels (80-600)
-    float opacity = 1.0f;    // the map and its frame (0.2-1)
+    float size = 200.0f;     // the map's side, pixels (80-600)
+    float opacity = 1.0f;    // 0.2-1
     float zoom = 1.0f;       // 1 = the game's local map scale (0.75-1.5); the + / - buttons change it
     float x = -1.0f, y = -1.0f; // the window's top-left (GUI units), saved when dragged; -1 = the top-right corner
     bool debug = false;      // log a dungeon's rooms, doors and what stands in it
+};
+
+// The raid frames ([RaidFrames]): everyone in your raid, a column a team. Only there while you're in a raid.
+struct RaidFramesConfig {
+    bool enable = true;
+    bool locked = false;        // can't be dragged (a click targets whom one shows either way)
+    float scale = 1.0f;         // 0.7-1.5 (six teams still fit the texture)
+    float x = -1.0f, y = -1.0f; // top-left (GUI units), saved when dragged; -1 = the left side of the screen
+    int width = 0;              // the box's width (pixels), saved when its corner is dragged; 0 = six teams side by side
 };
 
 // Action bars ([ActionBars]): the game's shortcut bars restyled. The first ones sit in a Clarity frame
@@ -219,6 +229,7 @@ struct Config {
     InterfaceConfig ui;
     EffectsConfig effects;
     MinimapConfig minimap;
+    RaidFramesConfig raidFrames;
     ActionBarsConfig actionBars;
     BuffsConfig buffs;
 };

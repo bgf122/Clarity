@@ -2,9 +2,10 @@
 
 #include <cstdint>
 
-// A round minimap ([Minimap]) in place of the game's local map: a Clarity GUI window whose view draws
+// The minimap ([Minimap]), shown only while you're indoors: the rooms' walls, lifts and ways as lines over the world - no
+// floor, no background, no frame: a Clarity GUI window whose view draws
 // itself with the game's renderer (render_t::RenderTriangleFan, as the game's local map does), so it
-// works with any renderer. The local map, a compass, and the mission waypoint. It also reads and draws the planet
+// works with any renderer. The game's own local map and compass are left alone. It also reads and draws the planet
 // maps for the mission map (it no longer shows them itself).
 namespace prk::planet {
 struct Map;
@@ -13,6 +14,9 @@ struct Map;
 namespace prk::minimap {
 
 bool Install();
+
+// Turns it on / off (its key), as its option does: saved with the character. Game thread.
+void Toggle();
 
 // The planet maps the player picked in the game's planet map window (0 = Rubi-Ka, 1 = Shadowlands; DValues
 // PlanetMapIndexFile / ShadowlandMapIndexFile), read again when the choice changes. Null if it isn't loaded.

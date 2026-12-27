@@ -25,7 +25,7 @@ namespace {
 // --- the settings shown on the page -------------------------------------------------------
 
 // The Clarity tab's pages.
-constexpr int kPageFct = 0, kPageNameplates = 1, kPageBars = 2, kPageMisc = 3, kPageMinimap = 4, kPageActionBars = 5, kPageBuffs = 6, kPageCount = 7;
+constexpr int kPageFct = 0, kPageNameplates = 1, kPageBars = 2, kPageMisc = 3, kPageMinimap = 4, kPageActionBars = 5, kPageBuffs = 6, kPageRaid = 7, kPageCount = 8;
 
 struct Item {
     const char* var;       // DValue name
@@ -53,17 +53,19 @@ struct Item {
     int ActionBarsConfig::*abInt = nullptr;   // (a slider, rounded)
     bool BuffsConfig::*bfBool = nullptr;      // Buffs page
     float BuffsConfig::*bfFloat = nullptr;
+    bool RaidFramesConfig::*rfBool = nullptr; // Raid Frames page
+    float RaidFramesConfig::*rfFloat = nullptr;
 
     const wchar_t* IniSection() const
     {
         if (group >= 0)
             return L"CombatLog";
-        static const wchar_t* const kSections[kPageCount] = {L"FloatingText", L"Nameplates", L"Bars", L"Effects", L"Minimap", L"ActionBars", L"Buffs"};
+        static const wchar_t* const kSections[kPageCount] = {L"FloatingText", L"Nameplates", L"Bars", L"Effects", L"Minimap", L"ActionBars", L"Buffs", L"RaidFrames"};
         return kSections[Page()];
     }
     int Page() const
     {
-        return (bfBool || bfFloat) ? kPageBuffs : (abBool || abInt) ? kPageActionBars : (mmBool || mmFloat) ? kPageMinimap : efBool ? kPageMisc : (brBool || brFloat) ? kPageBars : (npBool || npFloat || npInt) ? kPageNameplates : kPageFct;
+        return (rfBool || rfFloat) ? kPageRaid : (bfBool || bfFloat) ? kPageBuffs : (abBool || abInt) ? kPageActionBars : (mmBool || mmFloat) ? kPageMinimap : efBool ? kPageMisc : (brBool || brFloat) ? kPageBars : (npBool || npFloat || npInt) ? kPageNameplates : kPageFct;
     }
     double Current() const { return Value(Cfg()); }
     double Default() const
@@ -103,6 +105,10 @@ struct Item {
             return c.buffs.*bfBool ? 1.0 : 0.0;
         if (bfFloat)
             return c.buffs.*bfFloat;
+        if (rfBool)
+            return c.raidFrames.*rfBool ? 1.0 : 0.0;
+        if (rfFloat)
+            return c.raidFrames.*rfFloat;
         return c.bars.*brFloat;
     }
 };
@@ -131,6 +137,9 @@ struct Item {
 // (a heading before it)
 #define FBS(field, heading) true, nullptr, nullptr, nullptr, nullptr, 0, 1, nullptr, 1, heading, -1, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, &BuffsConfig::field
 #define FF(field, lo, hi, fmt, scale) false, nullptr, nullptr, nullptr, nullptr, lo, hi, fmt, scale, nullptr, -1, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &BuffsConfig::field
+// Raid Frames page: the field goes last.
+#define RB(field) true, nullptr, nullptr, nullptr, nullptr, 0, 1, nullptr, 1, nullptr, -1, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &RaidFramesConfig::field
+#define RF(field, lo, hi, fmt, scale) false, nullptr, nullptr, nullptr, nullptr, lo, hi, fmt, scale, nullptr, -1, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &RaidFramesConfig::field
 
 const char* const kNpStyles[] = {"Classic", "Modern", nullptr};
 const char* const kBarStyles[] = {"Level", "Health", nullptr};
@@ -213,6 +222,10 @@ const Item kItems[] = {
     {"CLR_MmSize", L"Size", "Size:", MF(size, 120, 400, "%.0f px", 1)},
     {"CLR_MmOpacity", L"Opacity", "Opacity:", MF(opacity, 0.2, 1, "%.0f%%", 100)},
 
+    {"CLR_RfEnable", L"Enable", "Enabled", RB(enable)},
+    {"CLR_RfLocked", L"Locked", "Locked", RB(locked)},
+    {"CLR_RfScale", L"Scale", "Size:", RF(scale, 0.7, 1.5, "%.0f%%", 100)},
+
     {"CLR_AbEnable", L"Enable", "Enabled", AB(enable)},
     {"CLR_AbLocked", L"Locked", "Locked", AB(locked)},
     {"CLR_AbDocked", L"Docked", "Bars in the frame:", AI(docked, 1, 4, "%.0f")},
@@ -247,6 +260,8 @@ constexpr int kItemCount = sizeof(kItems) / sizeof(kItems[0]);
 #undef AI
 #undef FB
 #undef FF
+#undef RB
+#undef RF
 
 // Latest value per item from the GUI, written to the INI by Flush() on the init thread.
 std::atomic<bool> g_dirty[kItemCount];
@@ -262,8 +277,8 @@ thread_local bool t_syncing = false; // Flush() is showing the settings loaded (
 // puts the page's settings back to their defaults; changing any of them switches it to Custom.
 constexpr int kPresetDefault = 0, kPresetCustom = 1;
 // (Only the Floating Combat Text page has one.)
-const char* const kPresetVars[kPageCount] = {"CLR_PresetFct", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-const char* const kPageNames[kPageCount] = {"floating text", "nameplates", "frames", "misc", "minimap", "action bars", "buffs"};
+const char* const kPresetVars[kPageCount] = {"CLR_PresetFct", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+const char* const kPageNames[kPageCount] = {"floating text", "nameplates", "frames", "misc", "minimap", "action bars", "buffs", "raid frames"};
 const char* const kPresetChoices[] = {"Default", "Custom", nullptr};
 std::atomic<bool> g_resetPage[kPageCount];  // Default chosen: Flush() resets the page
 std::atomic<bool> g_customPage[kPageCount]; // a setting changed: Flush() shows Custom
@@ -690,6 +705,7 @@ std::string TabXml()
     AppendPage(x, "Floating Combat Text", "clarity_fct_scroll", kPageFct);
     AppendPage(x, "Nameplates", "clarity_np_scroll", kPageNameplates);
     AppendPage(x, "Frames", "clarity_bars_scroll", kPageBars);
+    AppendPage(x, "Raid Frames", "clarity_raidframes_scroll", kPageRaid);
     AppendPage(x, "Minimap", "clarity_minimap_scroll", kPageMinimap);
     AppendPage(x, "Action Bars", "clarity_actionbars_scroll", kPageActionBars);
     AppendPage(x, "Buffs", "clarity_buffs_scroll", kPageBuffs);
@@ -941,6 +957,21 @@ void SetOption(const char* var, double value)
 {
     std::lock_guard<std::mutex> lock(g_requestLock);
     g_requests.emplace_back(var, value);
+}
+
+bool Switch::On()
+{
+    const bool now = get(Cfg());
+    if (pending >= 0 && ((pending != 0) == now || GetTickCount() - at > 3000))
+        pending = -1;
+    return pending >= 0 ? pending != 0 : now;
+}
+
+void Switch::Set(bool on)
+{
+    pending = on ? 1 : 0;
+    at = GetTickCount();
+    SetOption(var, on ? 1.0 : 0.0);
 }
 
 void Flush()

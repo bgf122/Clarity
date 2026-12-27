@@ -472,6 +472,9 @@ int HitUnder(int mx, int my, bool* over)
                         g_win.view.first);
 }
 
+bool g_ready = false; // the window can be made
+dock::Kept g_kept{L"Friends", &Alive, &Open, [] { dock::Close(g_win.win); }};
+
 bool OnCommand(const char* line)
 {
     std::string cmd(line);
@@ -479,10 +482,7 @@ bool OnCommand(const char* line)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (cmd.substr(0, cmd.find(' ')) != "/friends")
         return false;
-    if (Alive())
-        dock::Close(g_win.win);
-    else
-        Open();
+    Toggle();
     return true;
 }
 
@@ -493,6 +493,8 @@ DWORD g_fileAt = 0;
 
 void TickWindow()
 {
+    if (g_ready)
+        dock::Tick(g_kept);
     if (!Alive() || !gui::InGame())
         return;
     const DWORD now = GetTickCount();
@@ -654,6 +656,12 @@ void InstallStatus()
 
 } // namespace
 
+void Toggle()
+{
+    if (g_ready)
+        dock::Toggle(g_kept);
+}
+
 bool Install()
 {
     g_debug = ConfigReadInt(L"Friends", L"Debug", 0) != 0;
@@ -679,6 +687,7 @@ bool Install()
         g_befriend = reinterpret_cast<BefriendFn>(target(0x29));
     }
     chat::AddCommandHandler(&OnCommand);
+    g_ready = true;
     Log("[friends] ready: /friends%s", g_befriend ? "" : " (can't add)");
     return true;
 }

@@ -687,6 +687,38 @@ void LootScene(const std::wstring& path)
 
 // A made-up mission on the minimap, its rooms walled: the floor you came in on (down is onward, back is out), then the
 // last one (no lift further down: the boss's is onward, back is up), as lines over the world. (The colours and widths of minimap.cpp).
+// A way on the minimap as the game's renderer draws it: the dash's picture on each piece (two triangles), filtered.
+void DrawDashes(Canvas& c, const std::vector<prk::minimap::rooms::Pos>& line, uint32_t rgb)
+{
+    namespace mr = prk::minimap::rooms;
+    const std::vector<uint32_t> art = mr::PaintDash(rgb);
+    auto texel = [&](int x, int y) { return art[static_cast<size_t>(std::clamp(y, 0, mr::kDashArt - 1)) * mr::kDashArt + std::clamp(x, 0, mr::kDashArt - 1)]; };
+    for (const mr::DashPiece& p : mr::Dashes(line))
+        for (int half = 0; half < 2; ++half) {
+            const mr::DashPiece::Corner &a = p.corner[0], &b = p.corner[1 + half], &d = p.corner[2 + half];
+            const float area = (b.at.x - a.at.x) * (d.at.z - a.at.z) - (b.at.z - a.at.z) * (d.at.x - a.at.x);
+            if (std::fabs(area) < 1e-5f)
+                continue;
+            for (int y = static_cast<int>(std::min({a.at.z, b.at.z, d.at.z})) - 1; y <= std::max({a.at.z, b.at.z, d.at.z}); ++y)
+                for (int x = static_cast<int>(std::min({a.at.x, b.at.x, d.at.x})) - 1; x <= std::max({a.at.x, b.at.x, d.at.x}); ++x) {
+                    const float px = x + 0.5f - a.at.x, py = y + 0.5f - a.at.z;
+                    const float wb = (px * (d.at.z - a.at.z) - py * (d.at.x - a.at.x)) / area, wd = (py * (b.at.x - a.at.x) - px * (b.at.z - a.at.z)) / area;
+                    if (wb < 0.0f || wd < 0.0f || wb + wd >= 1.0f)
+                        continue;
+                    const float u = (a.u + (b.u - a.u) * wb + (d.u - a.u) * wd) * mr::kDashArt - 0.5f, v = (a.v + (b.v - a.v) * wb + (d.v - a.v) * wd) * mr::kDashArt - 0.5f;
+                    const int tx = static_cast<int>(std::floor(u)), ty = static_cast<int>(std::floor(v));
+                    float ch[4] = {};
+                    for (int k = 0; k < 4; ++k) {
+                        const float w = (k & 1 ? u - tx : 1.0f - u + tx) * (k & 2 ? v - ty : 1.0f - v + ty);
+                        const uint32_t t = texel(tx + (k & 1), ty + (k >> 1));
+                        for (int i = 0; i < 4; ++i)
+                            ch[i] += ((t >> (i * 8)) & 0xFF) * w;
+                    }
+                    c.Blend(x, y, (static_cast<uint32_t>(ch[2] + 0.5f) << 16) | (static_cast<uint32_t>(ch[1] + 0.5f) << 8) | static_cast<uint32_t>(ch[0] + 0.5f), ch[3] / 255.0f);
+                }
+        }
+}
+
 void DungeonScene(const std::wstring& path)
 {
     namespace mr = prk::minimap::rooms;
@@ -753,9 +785,7 @@ void DungeonScene(const std::wstring& path)
             plan.Route(plan.Reach(0, goals[way]), me, &found);
             for (const mr::Pos& p : found)
                 l.push_back({X(p), Y(p)});
-            for (int edge = 1; edge >= 0; --edge)
-                for (const mr::Wall& d : mr::Dashes(l, mr::kDashOnPx, mr::kDashOffPx))
-                    m.Line(d.a.x, d.a.z, d.b.x, d.b.z, mr::kDashWidthPx + 2.0f * edge, edge ? 0x0C0E10 : way ? mr::kBackRgb : mr::kOnwardRgb, 1.0f);
+            DrawDashes(m, l, way ? mr::kBackRgb : mr::kOnwardRgb);
         }
         std::vector<mr::LiftAt> marks = floors[n];
         if (!n)

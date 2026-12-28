@@ -15,7 +15,9 @@ namespace {
 constexpr float kFar = std::numeric_limits<float>::infinity();
 constexpr float kDoorEdge = 0.8f;   // tiles: a wall whose middle is this near a door is its opening
 constexpr float kDoorNear = 1.6f;   // ... if there's none, the nearest one this near; and how far a door reaches a room's floor
-constexpr float kHug = 0.7f;        // metres: how close to a corner a way turns (nearer, its line is on the wall's)
+constexpr float kHug = 0.7f;        // metres: how close to a corner the shortest way turns (nearer, its line is on the wall's)
+constexpr float kPad = 2.5f;        // ... and how far off it's then moved where there's room, so that its line is clear of the wall's
+constexpr float kCloseCost = 3.0f;  // metres longer it may get for each metre it's too near a corner
 
 Pos At(const Room& r, float i, float j)
 {
@@ -25,6 +27,14 @@ Pos At(const Room& r, float i, float j)
 float Dist(Pos a, Pos b)
 {
     return std::hypot(a.x - b.x, a.z - b.z);
+}
+
+// The place on the line from a to b nearest to p.
+Pos Nearest(Pos a, Pos b, Pos p)
+{
+    const float x = b.x - a.x, z = b.z - a.z, len2 = x * x + z * z;
+    const float t = len2 > 0.0f ? std::clamp(((p.x - a.x) * x + (p.z - a.z) * z) / len2, 0.0f, 1.0f) : 0.0f;
+    return Pos{a.x + x * t, a.z + z * t};
 }
 
 // Where a place is in a room's tiles (whole numbers in the tiles' middles).
@@ -235,6 +245,106 @@ bool Plan::Free(Pos a, Pos b, const std::vector<int>& rooms) const
     return true;
 }
 
+// How long a straight stretch counts as: more where it passes a wall's end nearer than it should (or than it starts / ends).
+// `close`: those ends.
+float Plan::Metres(const Graph& g, Pos a, Pos b, std::vector<size_t>* close) const
+{
+    float sum = Dist(a, b);
+    const Pos lo{std::min(a.x, b.x), std::min(a.z, b.z)}, hi{std::max(a.x, b.x), std::max(a.z, b.z)};
+    for (size_t k = 0; k < g.ends.size(); ++k) {
+        const End& e = g.ends[k];
+        if (e.at.x < lo.x - e.clear || e.at.x > hi.x + e.clear || e.at.z < lo.z - e.clear || e.at.z > hi.z + e.clear)
+            continue;
+        const float want = std::min({e.clear, Dist(a, e.at), Dist(b, e.at)}) - Dist(Nearest(a, b, e.at), e.at);
+        if (want <= 0.05f)
+            continue;
+        sum += want * kCloseCost;
+        if (close)
+            close->push_back(k);
+    }
+    return sum;
+}
+
+// The places for a way round a wall's end `p`, which goes `off` from it (diagonally at a corner; `door`: along the wall):
+// as far off as there's room for, up to kPad - the middle of a door or of a narrow passage - and in front of a door on
+// both sides, so that a way along the wall turns into it from there. `close`: kHug off.
+Plan::End Plan::EndOf(Pos p, Pos off, Pos close, bool door, const std::vector<int>& rooms) const
+{
+    std::vector<const Wall*> walls; // those near enough to matter
+    for (int k : rooms)
+        for (const Wall& o : walls_[static_cast<size_t>(k)])
+            if (Dist(p, Nearest(o.a, o.b, p)) < kPad * 3.0f)
+                walls.push_back(&o);
+    auto fits = [&](Pos from, Pos at, float clear) { // floor there, no wall nearer, none between
+        for (const Wall* o : walls)
+            if (Dist(at, Nearest(o->a, o->b, at)) <= clear)
+                return false;
+        for (int k : rooms)
+            if (OnFloor(rooms_[static_cast<size_t>(k)], at))
+                return Free(from, at, rooms);
+        return false;
+    };
+    End e{p, close, kHug, {close}};
+    for (float m = kPad; m > kHug; m -= 0.1f)
+        if (const Pos at{p.x + off.x * m, p.z + off.z * m}; fits(close, at, m * 0.97f)) {
+            e.clear = m;
+            e.places[0] = at;
+            break;
+        }
+    if (door)
+        for (float side : {-1.0f, 1.0f})
+            for (float m = kPad; m > kHug; m -= 0.1f)
+                if (const Pos at{e.places[0].x - off.z * side * m, e.places[0].z + off.x * side * m};
+                    fits(e.places[0], at, std::min(m, e.clear) * 0.97f)) {
+                    e.places.push_back(at);
+                    break;
+                }
+    return e;
+}
+
+// The shortest way moved off the walls it touches, never through one: its turns further out, and a new turn where it
+// passes a wall's end too near.
+void Plan::Pad(const Graph& g, const std::vector<int>& rooms, std::vector<Pos>* line) const
+{
+    std::vector<Pos>& l = *line;
+    for (size_t i = 1; i + 1 < l.size(); ++i)
+        for (const End& e : g.ends) {
+            if (Dist(e.close, l[i]) > 0.05f)
+                continue;
+            const Pos from = l[i], to = e.places[0];
+            for (float t : {1.0f, 0.75f, 0.5f, 0.25f})
+                if (const Pos at{from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t}; Free(l[i - 1], at, rooms) && Free(at, l[i + 1], rooms)) {
+                    l[i] = at;
+                    break;
+                }
+            break;
+        }
+    std::vector<size_t> close;
+    int left = 100; // (each new turn makes it count as shorter, so it ends anyway)
+    for (size_t i = 0; i + 1 < l.size() && left > 0;) {
+        close.clear();
+        float best = Metres(g, l[i], l[i + 1], &close) - 0.05f;
+        const Pos* found = nullptr;
+        for (size_t k : close)
+            for (const Pos& at : g.ends[k].places)
+                if (Dist(l[i], at) > 0.3f && Dist(l[i + 1], at) > 0.3f)
+                    if (const float m = Metres(g, l[i], at) + Metres(g, at, l[i + 1]); m < best && Free(l[i], at, rooms) && Free(at, l[i + 1], rooms)) {
+                        best = m;
+                        found = &at;
+                    }
+        if (found) {
+            l.insert(l.begin() + static_cast<std::ptrdiff_t>(i) + 1, *found);
+            --left;
+        } else
+            ++i;
+    }
+    for (size_t i = 1; i + 1 < l.size();) // turns it no longer needs
+        if (Metres(g, l[i - 1], l[i + 1]) <= Metres(g, l[i - 1], l[i]) + Metres(g, l[i], l[i + 1]) + 0.01f && Free(l[i - 1], l[i + 1], rooms))
+            l.erase(l.begin() + static_cast<std::ptrdiff_t>(i));
+        else
+            ++i;
+}
+
 const Plan::Graph* Plan::Made(int floor) const
 {
     for (const auto& [f, g] : graphs_)
@@ -257,7 +367,7 @@ const Plan::Graph& Plan::Corners(int floor)
             for (int end = 0; end < 2; ++end) {
                 const Pos p = end ? w.b : w.a, q = end ? w.a : w.b;
                 const float len = Dist(p, q);
-                Pos at{p.x + (p.x - q.x) / len * kHug, p.z + (p.z - q.z) / len * kHug};
+                Pos off{(p.x - q.x) / len, (p.z - q.z) / len};
                 bool ok = false, corner = false;
                 for (const Wall& o : walls_[n]) // at a corner: off both its walls
                     for (int e = 0; e < 2 && !corner; ++e) {
@@ -266,9 +376,10 @@ const Plan::Graph& Plan::Corners(int floor)
                             continue;
                         const float len2 = Dist(p2, q2);
                         corner = true;
-                        at.x += (p2.x - q2.x) / len2 * kHug;
-                        at.z += (p2.z - q2.z) / len2 * kHug;
+                        off.x += (p2.x - q2.x) / len2;
+                        off.z += (p2.z - q2.z) / len2;
                     }
+                const Pos at{p.x + off.x * kHug, p.z + off.z * kHug};
                 if (corner && !OnFloor(rooms_[n], at))
                     continue; // (the room's own corner, not one standing out into it)
                 for (int k : near_[n]) // floor there ...
@@ -290,6 +401,7 @@ const Plan::Graph& Plan::Corners(int floor)
                 if (same < 0) {
                     same = static_cast<int>(g.at.size());
                     g.at.push_back(at);
+                    g.ends.push_back(EndOf(p, off, at, !corner, near_[n]));
                 }
                 std::vector<int>& mine = g.inRoom[n];
                 if (std::find(mine.begin(), mine.end(), same) == mine.end())
@@ -408,26 +520,111 @@ bool Plan::Route(const Ways& ways, Pos from, std::vector<Pos>* out) const
         else
             ++i;
     }
+    Pad(*g, all, out);
     out->front() = from;
     out->back() = ways.goals[static_cast<size_t>(goal)].at;
     return true;
 }
 
-std::vector<Wall> Dashes(const std::vector<Pos>& line, float on, float off)
+namespace {
+
+// The line with a curve in place of each corner, starting kBendPx from it (less where the stretches are short).
+std::vector<Pos> Rounded(const std::vector<Pos>& line)
 {
-    std::vector<Wall> out;
-    float at = 0.0f; // how far into a stroke and its gap the stretch begins
-    for (size_t i = line.size(); i-- > 1;) {
-        const Pos a = line[i], b = line[i - 1];
-        const float len = Dist(a, b);
-        if (len < 0.0001f)
+    constexpr int kSteps = 6;
+    std::vector<Pos> out;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const Pos p = line[i];
+        const float before = i > 0 ? Dist(line[i - 1], p) : 0.0f, after = i + 1 < line.size() ? Dist(p, line[i + 1]) : 0.0f;
+        const float in = std::min({kBendPx, before * 0.5f, after * 0.5f});
+        if (in < 0.01f) { // an end
+            out.push_back(p);
             continue;
-        auto point = [&](float t) { return Pos{a.x + (b.x - a.x) * t / len, a.z + (b.z - a.z) * t / len}; };
-        for (float t = -at; t < len; t += on + off)
-            if (const float t0 = std::max(t, 0.0f), t1 = std::min(t + on, len); t1 > t0)
-                out.push_back(Wall{point(t0), point(t1)});
-        at = std::fmod(at + len, on + off);
+        }
+        const Pos a = line[i - 1], b = line[i + 1];
+        const Pos from{p.x + (a.x - p.x) * in / before, p.z + (a.z - p.z) * in / before};
+        const Pos to{p.x + (b.x - p.x) * in / after, p.z + (b.z - p.z) * in / after};
+        for (int k = 0; k <= kSteps; ++k) {
+            const float t = static_cast<float>(k) / kSteps, s = 1.0f - t;
+            out.push_back(Pos{from.x * s * s + p.x * 2.0f * s * t + to.x * t * t, from.z * s * s + p.z * 2.0f * s * t + to.z * t * t});
+        }
     }
+    return out;
+}
+
+constexpr float kDashPad = kDashWidthPx * 0.5f + kDashEdgePx + 0.75f; // from a dash's middle line to its picture's edge
+
+} // namespace
+
+std::vector<DashPiece> Dashes(const std::vector<Pos>& line)
+{
+    std::vector<Pos> pts; // from the end, no two on the same place
+    std::vector<float> at; // how far along each is
+    const std::vector<Pos> bent = Rounded(line);
+    for (size_t i = bent.size(); i-- > 0;) {
+        const float step = pts.empty() ? 0.0f : Dist(pts.back(), bent[i]);
+        if (!pts.empty() && step < 0.001f)
+            continue;
+        at.push_back(at.empty() ? 0.0f : at.back() + step);
+        pts.push_back(bent[i]);
+    }
+    std::vector<DashPiece> out;
+    if (pts.size() < 2)
+        return out;
+    auto dir = [&](size_t s) { // of the stretch from point s to the next
+        const float len = at[s + 1] - at[s];
+        return Pos{(pts[s + 1].x - pts[s].x) / len, (pts[s + 1].z - pts[s].z) / len};
+    };
+    struct Cut { // across the line
+        Pos at, across;
+        float along; // px from the dash's start
+    };
+    std::vector<Cut> cuts;
+    size_t s = 0; // the stretch the dash starts on
+    for (float start = 0.0f; start < at.back(); start += kDashOnPx + kDashOffPx) {
+        while (s + 2 < pts.size() && at[s + 1] <= start)
+            ++s;
+        const float end = std::min(start + kDashOnPx, at.back());
+        const bool whole = end - start > kDashOnPx - 0.01f;
+        const Pos d0 = dir(s);
+        const float back = start - at[s] - kDashPad;
+        cuts.assign(1, Cut{{pts[s].x + d0.x * back, pts[s].z + d0.z * back}, {-d0.z, d0.x}, -kDashPad});
+        size_t e = s;
+        for (; e + 2 < pts.size() && at[e + 1] < end; ++e) {
+            const Pos a = dir(e), b = dir(e + 1);
+            const float dot = a.x * b.x + a.z * b.z;
+            if (dot > 0.9999f)
+                continue;
+            const float k = 1.0f / std::max(1.0f + dot, 0.5f); // mitred, as wide as the straight parts
+            cuts.push_back(Cut{pts[e + 1], {-(a.z + b.z) * k, (a.x + b.x) * k}, at[e + 1] - start});
+        }
+        const Pos d1 = dir(e);
+        const float on = end - at[e] + (whole ? kDashPad : 0.0f); // (the last one, at you, is cut off)
+        cuts.push_back(Cut{{pts[e].x + d1.x * on, pts[e].z + d1.z * on}, {-d1.z, d1.x}, end - start + (whole ? kDashPad : 0.0f)});
+        for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+            auto corner = [&](const Cut& c, float side) {
+                return DashPiece::Corner{{c.at.x + c.across.x * side * kDashPad, c.at.z + c.across.z * side * kDashPad},
+                                         0.5f + (c.along - kDashOnPx * 0.5f) * kDashTexels / kDashArt, 0.5f + side * kDashPad * kDashTexels / kDashArt};
+            };
+            out.push_back(DashPiece{{corner(cuts[i], -1.0f), corner(cuts[i + 1], -1.0f), corner(cuts[i + 1], 1.0f), corner(cuts[i], 1.0f)}});
+        }
+    }
+    return out;
+}
+
+std::vector<uint32_t> PaintDash(uint32_t rgb)
+{
+    static_assert((kDashOnPx + 2.0f * kDashPad) * kDashTexels <= kDashArt, "the dash fits its picture");
+    constexpr uint32_t kEdge = 0x0C0E10;
+    std::vector<uint32_t> out(static_cast<size_t>(kDashArt) * kDashArt);
+    for (int y = 0; y < kDashArt; ++y)
+        for (int x = 0; x < kDashArt; ++x) {
+            const float px = std::fabs(x + 0.5f - kDashArt * 0.5f) / kDashTexels, py = (y + 0.5f - kDashArt * 0.5f) / kDashTexels;
+            const float d = std::hypot(std::max(px - kDashOnPx * 0.5f, 0.0f), py) - kDashWidthPx * 0.5f; // outside the coloured part
+            const float fill = std::clamp(0.5f - d, 0.0f, 1.0f), all = std::clamp(kDashEdgePx + 0.5f - d, 0.0f, 1.0f);
+            const uint32_t c = all > 0.0f ? gfx::Canvas::Mix(kEdge, rgb, fill / all) : kEdge;
+            out[static_cast<size_t>(y) * kDashArt + x] = (static_cast<uint32_t>(std::lround(all * 255.0f)) << 24) | (c & 0xFFFFFF);
+        }
     return out;
 }
 

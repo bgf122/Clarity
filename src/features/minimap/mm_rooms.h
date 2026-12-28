@@ -65,7 +65,7 @@ public:
 
     // The ways to the nearest of these places, on this floor.
     Ways Reach(int floor, const std::vector<Pos>& goals);
-    // The shortest way from a place to the nearest goal: its corners, `from` first, the goal last. False: no way.
+    // The shortest way from a place to the nearest goal, moved a little off the walls where there's room: its corners, `from` first, the goal last. False: no way.
     bool Route(const Ways& ways, Pos from, std::vector<Pos>* out) const;
 
 private:
@@ -73,14 +73,25 @@ private:
         int to;
         float metres;
     };
+    // A wall's end ways go round: how far they should keep from it, and the places to turn at then (the first instead of
+    // `close`, where the shortest way turns).
+    struct End {
+        Pos at, close;
+        float clear;
+        std::vector<Pos> places;
+    };
     // The corners a way can turn at on one floor, and which of them see each other.
     struct Graph {
         std::vector<Pos> at;
+        std::vector<End> ends; // the wall's end each is at
         std::vector<std::vector<Link>> links;
         std::vector<std::vector<int>> inRoom; // by room
     };
     bool Tile(const Room& r, int i, int j) const { return i >= 0 && j >= 0 && i < r.w && j < r.h && r.tiles[static_cast<size_t>(j) * r.w + i]; }
     bool Free(Pos a, Pos b, const std::vector<int>& rooms) const;
+    float Metres(const Graph& g, Pos a, Pos b, std::vector<size_t>* close = nullptr) const;
+    End EndOf(Pos p, Pos off, Pos close, bool door, const std::vector<int>& rooms) const;
+    void Pad(const Graph& g, const std::vector<int>& rooms, std::vector<Pos>* line) const;
     const Graph& Corners(int floor);
     const Graph* Made(int floor) const;
 
@@ -92,11 +103,25 @@ private:
     std::vector<std::pair<int, Graph>> graphs_; // by floor, made when first asked for
 };
 
-// The strokes of a dashed line, `on` long and `off` apart, counted from its end (so they stay where they are as you walk
-// along it).
-std::vector<Wall> Dashes(const std::vector<Pos>& line, float on, float off);
+// A way as it's drawn: its turns rounded (kBendPx: how far from a corner the bend starts), in dashes with round ends, each a
+// picture (PaintDash) laid along the line in as many pieces as it bends. `line` in pixels; the dashes are counted from its
+// end (so they stay where they are as you walk along it).
+constexpr float kDashOnPx = 5.0f, kDashOffPx = 5.5f; // between the middles of a dash's round ends / of one and the next's
+constexpr float kDashWidthPx = 1.75f, kDashEdgePx = 1.0f, kBendPx = 6.0f;
 
-constexpr float kDashOnPx = 5.0f, kDashOffPx = 4.0f, kDashWidthPx = 1.25f;
+struct DashPiece {
+    struct Corner {
+        Pos at;
+        float u, v; // in PaintDash's picture
+    } corner[4];
+};
+std::vector<DashPiece> Dashes(const std::vector<Pos>& line);
+
+// A dash in `rgb` with its dark edge, along x in the middle: straight ARGB, kDashArt x kDashArt, kDashTexels to a pixel
+// (drawn filtered: clear pixels have the edge's colour).
+constexpr int kDashArt = 32;
+constexpr float kDashTexels = 2.0f;
+std::vector<uint32_t> PaintDash(uint32_t rgb);
 
 // A lift button: the way it takes you.
 enum class LiftKind { Up, Down, Boss, Other, Exit }; // (Exit: not a lift, the place you came in at)

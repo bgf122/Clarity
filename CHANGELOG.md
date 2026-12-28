@@ -2,6 +2,12 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.42
+
+### Minimap
+- **Smoother ways to the lifts.** The dashed lines are a little thicker, with round ends and soft bends instead of hard corners.
+- **They keep off the walls.** Where there's room, the lines run a little way out from the walls instead of right on top of them, and go through the middle of doors and narrow passages.
+
 ## 0.1.41
 
 ### Floating Combat Text

@@ -591,6 +591,8 @@ std::set<uint64_t> g_thingsSeen;                   // objects already looked at 
 std::set<std::pair<int, std::string>> g_kindsLogged; // what they are, once each
 int g_floors = 0;
 void* g_liftArt[5][2] = {}; // by LiftKind, onward / back
+void* g_dashArt[2] = {};    // a dash of the way onward / back
+void* g_smooth = nullptr;   // as g_textured, filtered (the dashes, turned any way)
 
 // Your way through the dungeon (rooms::Trip), told by its layout, so that it's still known after a teleport or a relog
 // inside: [Minimap] Trip, per character, "layout floor x z onward".
@@ -870,23 +872,6 @@ void Walls(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, fl
     };
     lines(kWallPx + 2.0f, kEdgeArgb);
     lines(kWallPx, kWallArgb);
-    End(viewport, g_flat);
-}
-
-// The ways onward (teal) and back (amber) as thin dashed lines; onward over the other.
-void RouteLines(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
-{
-    if (At<int>(md, kMdFloor) != g_goalFloor || !Begin(viewport, g_flat, nullptr))
-        return;
-    for (int k = kRoutes - 1; k >= 0; --k) {
-        std::vector<rooms::Pos> line;
-        for (const rooms::Pos& p : g_routes[k])
-            line.push_back(rooms::Pos{cx + (p.x - me.x) * ppm, cy - (p.z - me.z) * ppm});
-        const std::vector<rooms::Wall> dashes = rooms::Dashes(line, rooms::kDashOnPx, rooms::kDashOffPx);
-        for (const auto& [width, argb] : {std::pair{rooms::kDashWidthPx + 2.0f, kEdgeArgb}, std::pair{rooms::kDashWidthPx, 0xFF000000 | (k ? rooms::kBackRgb : rooms::kOnwardRgb)}})
-            for (const rooms::Wall& d : dashes)
-                FlatLine(d.a.x, d.a.z, d.b.x, d.b.z, width, argb, cx, cy, r);
-    }
     End(viewport, g_flat);
 }
 
@@ -1722,6 +1707,40 @@ void WaypointMarker(void* viewport, const void* n3, float ppm, float cx, float c
     Vertex v[4] = {pt(-h, -h, 0.0f, 0.0f), pt(h, -h, 1.0f, 0.0f), pt(h, h, 1.0f, 1.0f), pt(-h, h, 0.0f, 1.0f)};
     RenderFan(*RenderInstance, kFvf, v, 4, 0);
     End(viewport, g_textured);
+}
+
+// The ways onward (teal) and back (amber), dashed, with round ends and bends (rooms::Dashes); onward over the other.
+void RouteLines(void* viewport, const uint8_t* md, const game::Vec3& me, float cx, float cy, float r, float ppm)
+{
+    if (At<int>(md, kMdFloor) != g_goalFloor)
+        return;
+    if (!g_smooth && (g_smooth = MakeBlob(Blob::Textured)) != nullptr) {
+        BlobSetTss(g_smooth, 0, TSS_MAGFILTER, FILTER_LINEAR);
+        BlobSetTss(g_smooth, 0, TSS_MINFILTER, FILTER_LINEAR);
+    }
+    for (int k = kRoutes - 1; k >= 0; --k) {
+        if (g_routes[k].size() < 2)
+            continue;
+        if (!g_dashArt[k])
+            g_dashArt[k] = MakeArt("clarity_minimap_dash", rooms::PaintDash(k ? rooms::kBackRgb : rooms::kOnwardRgb), rooms::kDashArt);
+        if (!g_dashArt[k] || !Begin(viewport, g_smooth, g_dashArt[k]))
+            continue;
+        std::vector<rooms::Pos> line;
+        for (const rooms::Pos& p : g_routes[k])
+            line.push_back(rooms::Pos{cx + (p.x - me.x) * ppm, cy - (p.z - me.z) * ppm});
+        for (const rooms::DashPiece& piece : rooms::Dashes(line)) {
+            Vertex v[4];
+            bool in = true; // (one over the map's edge is left out)
+            for (int i = 0; i < 4; ++i) {
+                const rooms::DashPiece::Corner& c = piece.corner[i];
+                in = in && InMap(c.at.x, c.at.z, cx, cy, r);
+                v[i] = V(c.at.x - 0.5f, c.at.z - 0.5f, 0xFFFFFFFF, c.u, c.v);
+            }
+            if (in)
+                RenderFan(*RenderInstance, kFvf, v, 4, 0);
+        }
+        End(viewport, g_smooth);
+    }
 }
 
 // The lifts on your floor, and where you came in (in a dungeon with lifts).

@@ -212,12 +212,13 @@ const char kDefaultIni[] =
     "; Key that hides the game's interface (windows, chat, bars) and shows it again; nameplates and\n"
     "; floating text stay. Ctrl, Shift, Alt and a letter, digit or F1-F12, e.g. Ctrl+Shift+U. Empty = no key.\n"
     "HideUiKey=Ctrl+Shift+U\n"
-    "; Keys that turn the minimap and the raid frames on / off, and open / close the damage meter and the friends\n"
-    "; list; each character keeps what it last had. The game doesn't get these keys. Empty = no key.\n"
+    "; Keys that turn the minimap and the raid frames on / off, and open / close the damage meter, the friends\n"
+    "; list and the item search; each character keeps what it last had. The game doesn't get these keys. Empty = no key.\n"
     "MinimapKey=Alt+M\n"
     "RaidFramesKey=Alt+R\n"
     "DamageMeterKey=Alt+D\n"
     "FriendsKey=Alt+F\n"
+    "ItemSearchKey=Alt+S\n"
     "\n"
     "[Effects]\n"
     "; 1 = hide the glowing smoke under the alien ships (ICC Shuttleport, Serenity Islands...; very heavy on the GPU)\n"
@@ -665,6 +666,7 @@ void LoadConfig()
         ui.raidFrames = read(L"RaidFramesKey", L"Alt+R");
         ui.meter = read(L"DamageMeterKey", L"Alt+D");
         ui.friends = read(L"FriendsKey", L"Alt+F");
+        ui.items = read(L"ItemSearchKey", L"Alt+S");
     }
 
     {

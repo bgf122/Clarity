@@ -1,6 +1,6 @@
 // Draws Clarity's action bars as the DLL paints them, without the game, to PNGs:
 //
-//     clarity_preview.exe <out dir> [icons dir]
+//     clarity_preview.exe <out dir> [icons dir] [the client's rdb.db]
 //
 // The game's own parts (the icons in the slots) are stand-ins: coloured squares, or the PNGs in [icons dir]
 // (the game's own icons, taken from its rdb.db - kept out of the repository). Fonts are the system's
@@ -17,6 +17,8 @@
 #include "../../src/features/lootroll/lr_paint.h"
 #include "../../src/features/menu/cm_paint.h"
 #include "../../src/features/friends/fr_paint.h"
+#include "../../src/features/itemsearch/is_data.h"
+#include "../../src/features/itemsearch/is_paint.h"
 #include "../../src/features/meter/dm_paint.h"
 #include "../../src/features/teamloot/tl_paint.h"
 
@@ -685,8 +687,6 @@ void LootScene(const std::wstring& path)
         wprintf(L"%ls\n", path.c_str());
 }
 
-// A made-up mission on the minimap, its rooms walled: the floor you came in on (down is onward, back is out), then the
-// last one (no lift further down: the boss's is onward, back is up), as lines over the world. (The colours and widths of minimap.cpp).
 // A way on the minimap as the game's renderer draws it: the dash's picture on each piece (two triangles), filtered.
 void DrawDashes(Canvas& c, const std::vector<prk::minimap::rooms::Pos>& line, uint32_t rgb)
 {
@@ -719,6 +719,8 @@ void DrawDashes(Canvas& c, const std::vector<prk::minimap::rooms::Pos>& line, ui
         }
 }
 
+// A made-up mission on the minimap, its rooms walled: the floor you came in on (down is onward, back is out), then the
+// last one (no lift further down: the boss's is onward, back is up), as lines over the world. (The colours and widths of minimap.cpp).
 void DungeonScene(const std::wstring& path)
 {
     namespace mr = prk::minimap::rooms;
@@ -1126,6 +1128,157 @@ void FriendsScene(const std::wstring& path)
         wprintf(L"%ls\n", path.c_str());
 }
 
+// The item search window (its frame, title and text field are stand-ins for the game's): what's found (with the game's rdb.db the real ones, its icons "item_<id>.png" in the icons
+// folder), a longer one scrolled in a larger window, nothing typed yet.
+void ItemSearchScene(const std::wstring& path, const std::wstring& rdb)
+{
+    namespace is = prk::itemsearch;
+    namespace ip = prk::itemsearch::paint;
+    ip::EnsureFonts();
+    is::Index index;
+    if (!rdb.empty())
+        if (const std::string error = index.Load(rdb); !error.empty())
+            printf("item search: %s\n", error.c_str());
+    prk::raster::Font font;
+    font.Create(L"Verdana", 12, 400);
+    const int pad = 16, wide = 460, edge = 5, bar = 24, field = 28; // the window's edge, its title bar, the text field's row
+    const int frameW = edge * 2, frameH = bar + field + edge;
+    Canvas c;
+    c.Reset(pad * 3 + ip::kMinW + wide + frameW * 2, pad * 3 + (ip::Height(9) + frameH) * 2);
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x2A3A30, 1.0f);
+    const auto list = [&](const char* text, int first, int hover, int w, int h, int x, int y) {
+        const auto write = [&](const std::wstring& t, int tx, int ty, uint32_t rgb) {
+            const int n = static_cast<int>(t.size());
+            c.Mask(tx, ty, prk::raster::Rasterize(font, t.c_str(), n, 0, 0, static_cast<int>(font.TextWidth(t.c_str(), n)) + 2, static_cast<int>(font.Height()) + 2), rgb, 1.0f);
+        };
+        const auto box = [&](int l, int t, int r, int b, uint32_t rgb) {
+            c.RoundRect(static_cast<float>(l), static_cast<float>(t), static_cast<float>(r), static_cast<float>(b), 2.0f, rgb, rgb, 1.0f);
+        };
+        box(x, y, x + w + frameW, y + h + frameH, 0x3A444C);
+        box(x + 1, y + 1, x + w + frameW - 1, y + h + frameH - 1, 0x10161A);
+        write(L"Item Search", x + edge + 4, y + 5, 0xD2D6DA);
+        write(L"x", x + w + frameW - 16, y + 4, 0xD2D6DA);
+        Canvas label;
+        label.Reset(ip::kLabelW, ip::kLabelH);
+        ip::PaintLabel(label);
+        c.Paste(label, x + edge, y + bar + 1);
+        const int fx = x + edge + ip::kLabelW;
+        box(fx, y + bar + 1, fx + 230, y + bar + 23, 0x4A565F);
+        box(fx + 1, y + bar + 2, fx + 229, y + bar + 22, 0x05080A);
+        write(std::wstring(text, text + strlen(text)) + L"|", fx + 6, y + bar + 4, 0xFFFFFF);
+        x += edge;
+        y += bar + field;
+        ip::List l;
+        l.first = first;
+        l.hover = hover;
+        std::vector<int> icons;
+        const int places = ip::RowsIn(h);
+        if (!index.items.empty()) {
+            constexpr uint32_t kRarity[6] = {0xFFFFFF, 0x9A9A9A, 0xFFFFFF, 0xF0A030, 0x60A0FF, 0xF080D0};
+            const std::vector<is::Hit> hits = index.Search(text);
+            l.count = static_cast<int>(hits.size());
+            for (int i = first; i < l.count && i < first + places; ++i) {
+                const is::Item& item = index.items[static_cast<size_t>(hits[static_cast<size_t>(i)].item)];
+                l.rows.push_back({std::wstring(item.name.begin(), item.name.end()), kRarity[item.rarity >= 1 && item.rarity <= 5 ? item.rarity : 0],
+                                  index.Lowest(item.family), index.Highest(item.family), i == 0});
+                icons.push_back(item.icon);
+            }
+        } else if (*text) {
+            l.count = 40;
+            for (int i = 0; i < places; ++i) {
+                l.rows.push_back({i % 3 ? L"Sample Item" : L"A Sample Item with quite a long name that has to be cut off somewhere", 0xF0F2F4, i % 4 ? 1 : 200, 200, i == 2});
+                icons.push_back(0);
+            }
+        }
+        if (l.rows.empty())
+            l.note = *text ? L"No item with that name" : L"Type a part of an item's name, or its id";
+        Canvas m;
+        m.Reset(w, h);
+        ip::PaintList(m, l);
+        for (int i = 0; i < static_cast<int>(icons.size()); ++i) {
+            const RECT r = ip::IconRect(i);
+            Image im;
+            if (!g_iconDir.empty() && LoadPng(g_iconDir + L"\\item_" + std::to_wstring(icons[static_cast<size_t>(i)]) + L".png", &im))
+                DrawIcon(m, im, r.left, r.top, r.right - r.left);
+            else
+                FakeIcon(m, r.left, r.top, r.right - r.left, kIconRgb[i % 10]);
+        }
+        c.Paste(m, x, y);
+        // A row is where it's painted.
+        const RECT r = ip::IconRect(1);
+        const int count = l.count;
+        const bool right = count < 2 || (ip::RowAt(r.left + 5, r.top + 5, w, h, count, first) == first + 1 && ip::RowAt(r.left, 5, w, h, count, first) == ip::kNone);
+        wprintf(L"item search \"%hs\": %d, rows %ls\n", text, count, right ? L"right" : L"WRONG");
+    };
+    list("ncu memory", 0, 3, ip::kMinW, ip::Height(9), pad, pad);
+    list("", 0, ip::kNone, ip::kMinW, ip::Height(9), pad, pad * 2 + ip::Height(9) + frameH);
+    list("armor", 40, 44, wide, ip::Height(20), pad * 2 + ip::kMinW + frameW, pad);
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
+// The quality slider where it is in game: the last thing in the game's item window (a stand-in for it), under the item's
+// text and Back / Forward. One item at three quality levels, its name changing on the way.
+void ItemQualityScene(const std::wstring& path)
+{
+    namespace ip = prk::itemsearch::paint;
+    ip::EnsureFonts();
+    prk::raster::Font title, body;
+    title.Create(L"Verdana", 15, 600);
+    body.Create(L"Verdana", 12, 400);
+    const auto text = [](Canvas& c, const prk::raster::Font& f, const wchar_t* s, int x, int y, uint32_t rgb) {
+        const int n = static_cast<int>(wcslen(s));
+        c.Mask(x, y, prk::raster::Rasterize(f, s, n, 0, 0, static_cast<int>(f.TextWidth(s, n)) + 2, static_cast<int>(f.Height()) + 2), rgb, 1.0f);
+    };
+    struct Shot {
+        int ql;
+        const wchar_t* name;
+        ip::Part hover;
+    };
+    const Shot shots[] = {{45, L"8 - 15 NCU Memory", ip::kNothing}, {140, L"32 - 63 NCU Memory", ip::kTrack}, {200, L"64 NCU Memory", ip::kLess}};
+    const int pad = 16, w = 330, h = 250;
+    Canvas c;
+    c.Reset(pad + (w + pad) * 3, pad * 2 + h);
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x)
+            c.Blend(x, y, 0x2A3A30, 1.0f);
+    for (int i = 0; i < 3; ++i) {
+        const int x = pad + i * (w + pad);
+        c.RoundRect(static_cast<float>(x), pad, static_cast<float>(x + w), pad + h, 3.0f, 0x3A444C, 0x3A444C, 1.0f);
+        c.RoundRect(x + 1.0f, pad + 1.0f, x + w - 1.0f, pad + h - 1.0f, 3.0f, 0x10161A, 0x10161A, 1.0f);
+        text(c, body, L"Info  (the game's item window)", x + 10, pad + 6, 0x8A96A2);
+        text(c, title, shots[i].name, x + 14, pad + 36, 0xFFFFFF);
+        text(c, body, (L"Quality level: " + std::to_wstring(shots[i].ql)).c_str(), x + 14, pad + 62, 0xBBBBFF);
+        text(c, body, L"(the game's own text)", x + 14, pad + 84, 0x8A96A2);
+        text(c, body, L"Back    Forward", x + w - 110, pad + h - ip::kSliderH - 32, 0xD2D6DA);
+        ip::Slider s{1, 200, shots[i].ql, {20, 40, 50, 120, 200}, shots[i].hover, shots[i].hover == ip::kTrack};
+        Canvas m;
+        m.Reset(w - 12, ip::kSliderH);
+        ip::PaintSlider(m, s);
+        c.Paste(m, x + 6, pad + h - ip::kSliderH - 6);
+    }
+    // Both ends are reached, and it only goes up along the track, at any width.
+    for (const int width : {ip::kSliderMinW, 260, 318, 600})
+        for (const int lo : {1, 200}) {
+            int from = width, to = 0;
+            for (int px = 0; px < width; ++px)
+                if (ip::SliderAt(px, 15, width) == ip::kTrack)
+                    from = std::min(from, px), to = std::max(to, px);
+            bool right = ip::QlAt(from, width, lo, 300) == lo && ip::QlAt(to, width, lo, 300) == 300;
+            for (int px = from; px < to; ++px)
+                right &= ip::QlAt(px, width, lo, 300) <= ip::QlAt(px + 1, width, lo, 300);
+            wprintf(L"quality slider %d px from %d: %ls\n", width, lo, right ? L"right" : L"WRONG");
+        }
+    if (!SavePng(c, path))
+        fwprintf(stderr, L"couldn't write %ls\n", path.c_str());
+    else
+        wprintf(L"%ls\n", path.c_str());
+}
+
 // The damage meter: a fight, a larger window with everyone, one dealer's sources, a list to scroll, and empty.
 void MeterScene(const std::wstring& path)
 {
@@ -1333,6 +1486,8 @@ int wmain(int argc, wchar_t** argv)
     MeterScene(dir + L"\\damage_meter.png");
     PostScene(dir + L"\\damage_meter_post.png");
     FriendsScene(dir + L"\\friends.png");
+    ItemSearchScene(dir + L"\\item_search.png", argc >= 4 ? argv[3] : L"");
+    ItemQualityScene(dir + L"\\item_quality.png");
     TeamLootScene(dir + L"\\teamloot.png");
     Scene(dir + L"\\actionbars.png", 1.0f, false);
     Scene(dir + L"\\actionbars_hide_empty.png", 1.0f, true);

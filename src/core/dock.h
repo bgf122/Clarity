@@ -33,6 +33,9 @@ bool Open(Window& w, const char* dockName);
 // Where the game's saved dock areas (a DockAreas folder) have a view, for one with no place of its own saved yet:
 // `dockName`, another area that lists it, or "" (a new one) when `dockName` holds only other windows.
 std::string PlaceIn(const std::wstring& folder, const std::string& identity, const std::string& dockName);
+// Watches a view the game made (no dock area kept for it): Alive says when the game has deleted it, even if another one
+// has come at the same address since.
+bool Watch(Window& w, void* view);
 // The view is still there (false, and forgotten, once the game deleted it with its window).
 bool Alive(Window& w);
 void* GameWindow(Window& w); // the window it's in (null if none)
@@ -68,5 +71,10 @@ void* MakeSpacer(const char* name, float w, float h); // a LayoutSpacer of that 
 void* MakeSpacer(const char* name, float minW, float minH, float maxW, float maxH);
 void* MakeRow();    // a plain View laid out by an HLayoutNode
 void* MakeColumn(); // a plain View laid out by a VLayoutNode
+// The game's own text field (TextInputView_c), `width` GUI units wide; its text (code page 1252), to be read on a timer.
+bool InitInput(const char* who); // before the first one: false if the game's functions are missing
+void* MakeInput(float width);
+std::string InputText(void* input);
+void FocusInput(void* input); // the keyboard goes to it
 
 } // namespace prk::dock

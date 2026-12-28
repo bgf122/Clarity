@@ -31,6 +31,7 @@ const Command kCommands[] = {
     {L"/auras", L"pick the nano lines the missing buff alert watches"},
     {L"/dd", L"damage meter: who dealt how much  (/dd reset: empty it)"},
     {L"/friends", L"the friends of all your characters: level, profession, zone"},
+    {L"/items", L"find any item by its name"},
     {L"/lootroll", L"the last loot rolls  (/lootroll test: samples)"},
 };
 struct Key {
@@ -42,6 +43,7 @@ const Key kKeys[] = {
     {{L"Alt", L"R"}, L"raid frames on / off"},
     {{L"Alt", L"D"}, L"damage meter"},
     {{L"Alt", L"F"}, L"friends"},
+    {{L"Alt", L"S"}, L"item search"},
     {{L"Ctrl", L"Shift", L"U"}, L"hide the interface (nameplates and numbers stay)"},
 };
 constexpr int kKeyCount = static_cast<int>(sizeof kKeys / sizeof kKeys[0]);

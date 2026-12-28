@@ -4,6 +4,7 @@
 #include "../../core/log.h"
 #include "../../core/wndproc.h"
 #include "../friends/friends.h"
+#include "../itemsearch/itemsearch.h"
 #include "../meter/meter.h"
 #include "../minimap/minimap.h"
 #include "../raidframes/raidframes.h"
@@ -22,6 +23,7 @@ const Key kKeys[] = {
     {&InterfaceConfig::raidFrames, &raidframes::Toggle, "raid frames"},
     {&InterfaceConfig::meter, &meter::Toggle, "damage meter"},
     {&InterfaceConfig::friends, &friends::Toggle, "friends"},
+    {&InterfaceConfig::items, &itemsearch::Toggle, "item search"},
 };
 bool g_swallowChar = false; // the character of a key just taken (Windows beeps at an Alt+letter nobody handles)
 

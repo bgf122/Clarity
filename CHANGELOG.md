@@ -4,6 +4,15 @@ Each release's section here becomes its notes on GitHub and in AoForge.
 
 ## 0.1.42
 
+### Item Search (new)
+- **Find any item in the game by its name.** Press **Alt+S** or type `/items`, and type a part of the name or the item's id. Each item shows its icon, its rarity's colour and the quality levels it comes in.
+- **Click an item** to see it in the game's own item window.
+- You can change the key in `Clarity.ini`, under `[Interface]` (`ItemSearchKey`).
+
+### Quality level slider (new)
+- **See an item at any quality level.** The game's item window has a slider for items that come in more than one, whether you opened it from the search, your inventory or a link in chat. Drag it, use **−** / **+**, or turn the mouse wheel over it.
+- **Items that change their name are one item on the slider.** The NCU memories go from "2 - 3 NCU Memory" at QL 1 to "64 NCU Memory" at QL 200, with marks where the name changes.
+
 ### Minimap
 - **Smoother ways to the lifts.** The dashed lines are a little thicker, with round ends and soft bends instead of hard corners.
 - **They keep off the walls.** Where there's room, the lines run a little way out from the walls instead of right on top of them, and go through the middle of doors and narrow passages.

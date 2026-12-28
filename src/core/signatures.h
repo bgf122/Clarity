@@ -122,3 +122,9 @@
 // GUI.dll: ShortcutBarView_c's row setter, void __thiscall(ShortcutBarView_c*, int row), ret 4: scrolls its
 // MultiListView_c (+0x1D8) to the row and sets the row spinner (+0x1D4, row at +0x130). Client VA 0x100D85FB.
 #define SIG_SHORTCUT_ROW "GUI.dll", "55 8B EC 83 EC 0C 53 56 57 8B F9 83 BF 2C 01 00 00 00 8B 8F D8 01 00 00 8B 99 A0 02 00 00"
+
+// GUI.dll: inside InfoView_c's Back button handler (client 0x100ED627): the globals of the list of pages Back and
+// Forward go through - the page shown (0x10276618), the list's end node (0x1027660C) - and GUI.dll's own
+// std::string::assign(const std::string&, size_t, size_t). Client VA 0x100ED62D.
+#define SIG_INFO_BACK "GUI.dll", "83 3D ?? ?? ?? ?? 00 57 8B F9 0F 84 ?? ?? ?? ?? A1 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 3B 01 0F 84 ?? ?? ?? ?? 83 BF BC 01 00 00 00 53 56 74 ?? 3B C1 74 ?? 8B 8F BC 01 00 00 8B 99 C8 01 00 00 8D 70 08 8D 45 F8 50 8B CB E8 ?? ?? ?? ?? D9 40 04 51 D9 E0 51 D9 5C 24 04 8D 4D F0 D9 EE D9 1C 24 FF 15 ?? ?? ?? ?? 50 8B CB E8 ?? ?? ?? ?? 89 46 38 A1 ?? ?? ?? ?? 8B 40 04 6A FF A3 ?? ?? ?? ?? 6A 00 83 C0 08 50 8D 8F A0 01 00 00 E8 ?? ?? ?? ??"
+constexpr int kInfoBackPage = 0x11, kInfoBackPages = 0x17, kInfoBackAssign = 0x8B;

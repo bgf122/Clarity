@@ -52,7 +52,7 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
   - Click someone to target them. Drag the frames to move them, or the box's corner to set its width: the teams fill it side by side and go on in rows below. Lock them in Options when they're where you want them. `/raidframes test` shows a made-up raid, to place them without one.
   - If you lead the raid: drag someone to another team, or right-click them to make them leader (those in team 1) or kick them, as in the game's raid window. The box then moves by its team headings and edges.
 
-- **Keys**: Alt+M minimap, Alt+R raid frames, Alt+D damage meter, Alt+F friends. What you switch on or off stays that way for the character, also after logging out. The keys are set in Clarity.ini (`[Interface]`).
+- **Keys**: Alt+M minimap, Alt+R raid frames, Alt+D damage meter, Alt+F friends, Alt+S item search. What you switch on or off stays that way for the character, also after logging out. The keys are set in Clarity.ini (`[Interface]`).
 
 - **Action bars** (off by default: Options > Clarity > Action Bars): the game's shortcut bars in Clarity's look.
   - The game's options still decide how many bars there are, and every slot works as before: drag and drop, use, cooldowns, tooltips.
@@ -94,6 +94,13 @@ Clarity is a UI mod for the Anarchy Online client. It's one DLL (`dinput.dll`) t
   - Friends who are online come first, with their level, profession and the zone they're in, which updates as they move. Offline friends show their level and profession.
   - Friends that only your other characters have are at the bottom, with the character who has them. **Add** puts one on the list of the character you're playing. Clarity never adds anyone by itself.
   - A character's friends are known once you've logged in on it with Clarity. They're kept in `ClarityFriends.ini` in the client folder.
+
+- **Item search**: press Alt+S or type `/items` to find any item in the game by its name.
+  - Type a part of the name, or several words in any order; an item's id works too. Each item shows its icon, its name in its rarity's colour and the quality levels it comes in.
+  - Click an item to see it in the game's own item window.
+- **Quality level slider**: the game's item window gets a slider for items that come in more than one quality level, whether you opened it from the search, your inventory or a link in chat.
+  - Drag it, use **−** / **+**, or turn the mouse wheel over it for one level at a time. The game's text follows.
+  - An item that changes its name with its quality level is one item on the slider: the NCU memories go from "2 - 3 NCU Memory" at QL 1 to "64 NCU Memory" at QL 200. The marks show where the name changes.
 
 - **Show alien mission layout** (Options > Clarity > Misc, off by default): in the alien mission zones the game draws the map's rooms black on the black map. Clarity draws them in green, with or without ao-vk.
 

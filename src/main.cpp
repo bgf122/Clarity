@@ -20,6 +20,7 @@
 #include "features/pfmap/pfmap.h"
 #include "features/fct/fct.h"
 #include "features/friends/friends.h"
+#include "features/itemsearch/itemsearch.h"
 #include "features/hotkeys/hotkeys.h"
 #include "features/raidframes/raidframes.h"
 #include "features/hideui/hideui.h"
@@ -88,6 +89,7 @@ DWORD WINAPI InitThread(void*)
         prk::meter::Install();      // /dd (likewise)
         prk::menu::Install();       // /clarity
         prk::friends::Install();
+        prk::itemsearch::Install();
         prk::nameplates::Install();
         prk::hideui::Install();
         prk::effects::Install();

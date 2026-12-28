@@ -254,9 +254,9 @@ void* MakeView(Window& w, const char* identity, const char* title)
     return view;
 }
 
-bool Open(Window& w, const char* dockName)
+bool Watch(Window& w, void* view)
 {
-    if (!g_ok || !w.view)
+    if (!g_ok || !view)
         return false;
     if (!w.monitor) {
         w.monitor = CrtNew(kMonitorAlloc);
@@ -265,7 +265,15 @@ bool Open(Window& w, const char* dockName)
         std::memset(w.monitor, 0, kMonitorAlloc);
         MonitorCtor(w.monitor);
     }
-    MonitorObject(w.monitor, static_cast<uint8_t*>(w.view) + kBaseObject);
+    w.view = view;
+    MonitorObject(w.monitor, static_cast<uint8_t*>(view) + kBaseObject);
+    return true;
+}
+
+bool Open(Window& w, const char* dockName)
+{
+    if (!Watch(w, w.view))
+        return false;
     alignas(8) uint8_t config[kMessageAlloc] = {};
     MessageCtor(config, 0);
     const std::string place = PlaceOf(w.identity, dockName);
@@ -331,6 +339,79 @@ void Close(Window& w)
 {
     if (Alive(w))
         reinterpret_cast<void(__thiscall*)(void*)>((*static_cast<void***>(w.view))[kCloseViewSlot])(w.view);
+}
+
+// --- the game's text field ------------------------------------------------------------------------------
+
+namespace {
+
+using InputCtorFn = void*(__thiscall*)(void* self, const gui::Rect* frame, int labelPos, const GameString* label, const GameString* text, unsigned,
+                                       unsigned, int font);
+using GetTextFn = const GameString*(__thiscall*)(const void* self);
+using GetViewFn = void*(__thiscall*)(void* self);
+using RendererSizeFn = void(__thiscall*)(void* renderer, const gui::Point* size);
+using FocusFn = void(__thiscall*)(void* self, bool focus);
+
+InputCtorFn InputCtor;
+GetTextFn InputGetText;
+GetViewFn InputTextView;
+RendererSizeFn RendererMinSize, RendererMaxSize;
+FocusFn MakeFocus;
+bool g_inputOk = false;
+
+constexpr size_t kInputAlloc = 0x200;  // TextInputView_c (0x150)
+constexpr int kTextRenderer = 0x1C8;   // TextView_c: its TextRenderer_c
+constexpr int kLabelPos = 2, kInputFont = 5;
+
+} // namespace
+
+bool InitInput(const char* who)
+{
+    if (g_inputOk)
+        return true;
+    if (!Init(who))
+        return false;
+    g_who = who;
+    const char* gui = "GUI.dll";
+    bool ok = Resolve(InputCtor, gui,
+                      "??0TextInputView_c@@QAE@ABVRect@@W4LabelPosition_e@0@ABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@2IIW4FontID_e@@@Z");
+    ok &= Resolve(InputGetText, gui, "?GetText@TextInputView_c@@QBEABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@XZ");
+    ok &= Resolve(InputTextView, gui, "?GetTextView@TextInputView_c@@QAEPAVTextView_c@@XZ");
+    ok &= Resolve(RendererMinSize, gui, "?SetMinPreferredSize@TextRenderer_c@@QAEXABVPoint@@@Z");
+    ok &= Resolve(RendererMaxSize, gui, "?SetMaxPreferredSize@TextRenderer_c@@QAEXABVPoint@@@Z");
+    Resolve(MakeFocus, gui, "?MakeFocus@View@@UAEX_N@Z");
+    g_inputOk = ok;
+    return ok;
+}
+
+void* MakeInput(float width)
+{
+    void* t = g_inputOk ? CrtNew(kInputAlloc) : nullptr;
+    if (!t)
+        return nullptr;
+    std::memset(t, 0, kInputAlloc);
+    const GameString label = StdString(""), text = StdString("");
+    const gui::Rect zero{0.0f, 0.0f, 0.0f, 0.0f};
+    InputCtor(t, &zero, kLabelPos, &label, &text, 0, 0, kInputFont);
+    if (void* tv = InputTextView(t)) // its width, as TextInputDialogForm_c sets its own (height: the text's)
+        if (void* renderer = *reinterpret_cast<void**>(static_cast<uint8_t*>(tv) + kTextRenderer)) {
+            const gui::Point size{width, -1.0f};
+            RendererMinSize(renderer, &size);
+            RendererMaxSize(renderer, &size);
+        }
+    return t;
+}
+
+std::string InputText(void* input)
+{
+    const GameString* s = input && g_inputOk ? InputGetText(input) : nullptr;
+    return s && s->size <= 4096 ? std::string(s->cap >= 16 ? s->ptr : s->buf, s->size) : std::string();
+}
+
+void FocusInput(void* input)
+{
+    if (input && MakeFocus)
+        MakeFocus(input, true);
 }
 
 // --- entries in the window's "i" menu -------------------------------------------------------------------

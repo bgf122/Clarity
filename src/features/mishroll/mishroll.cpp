@@ -38,62 +38,16 @@ constexpr int kStatQl = 54, kStatIcon = 79;
 
 // --- the game's GUI ---------------------------------------------------------------------------------
 
-struct GameString { // VS2010 std::string
-    union {
-        char buf[16];
-        const char* ptr;
-    };
-    uint32_t size;
-    uint32_t cap;
-    uint32_t alloc;
-};
-
-GameString View(const char* s)
-{
-    GameString g;
-    std::memset(&g, 0, sizeof g);
-    const size_t len = std::strlen(s);
-    if (len < 16) {
-        std::memcpy(g.buf, s, len);
-        g.cap = 15;
-    } else {
-        g.ptr = s;
-        g.cap = static_cast<uint32_t>(len);
-    }
-    g.size = static_cast<uint32_t>(len);
-    return g;
-}
-
-std::string Read(const GameString* g)
-{
-    if (!g || g->size > 4096)
-        return {};
-    return std::string(g->cap >= 16 ? g->ptr : g->buf, g->size);
-}
-
 using CrtNewFn = void*(__cdecl*)(size_t);
 using StringCtorFn = void*(__thiscall*)(void* self, const char* s);
 using StringDtorFn = void(__thiscall*)(void* self);
-using InputCtorFn = void*(__thiscall*)(void* self, const gui::Rect* frame, int labelPos, const GameString* label, const GameString* text,
-                                       unsigned, unsigned, int font);
-using GetTextFn = const GameString*(__thiscall*)(const void* self);
-using SetTextFn = void(__thiscall*)(void* self, const GameString* text);
-using GetViewFn = void*(__thiscall*)(void* self);
-using RendererSizeFn = void(__thiscall*)(void* renderer, const gui::Point* size);
 using ButtonCtorFn = void*(__thiscall*)(void* self, const gui::Rect* frame, const char* name, const void* label, int gfx, unsigned,
                                         unsigned, unsigned, unsigned);
-using FocusFn = void(__thiscall*)(void* self, bool focus);
 
 CrtNewFn CrtNew;
 StringCtorFn StringCtor;
 StringDtorFn StringDtor;
-InputCtorFn InputCtor;
-GetTextFn InputGetText;
-SetTextFn InputSetText;
-GetViewFn InputTextView;
-RendererSizeFn RendererMinSize, RendererMaxSize;
 ButtonCtorFn ButtonCtor;
-FocusFn MakeFocus;
 
 template <typename T>
 bool Resolve(T& fn, const char* module, const char* name)
@@ -105,10 +59,7 @@ bool Resolve(T& fn, const char* module, const char* name)
     return fn != nullptr;
 }
 
-constexpr size_t kInputAlloc = 0x200;   // TextInputView_c (0x150)
 constexpr size_t kButtonAlloc = 0x300;  // Button_c (0x230)
-constexpr int kTextRenderer = 0x1C8;    // TextView_c: its TextRenderer_c
-constexpr int kLabelPos = 2, kInputFont = 5;
 
 struct UtilsString { // Utils.dll String, built and freed by its own functions
     alignas(8) uint8_t buf[0x40] = {};
@@ -117,24 +68,6 @@ struct UtilsString { // Utils.dll String, built and freed by its own functions
     UtilsString(const UtilsString&) = delete;
     UtilsString& operator=(const UtilsString&) = delete;
 };
-
-void* NewInput(float width)
-{
-    void* t = CrtNew(kInputAlloc);
-    if (!t)
-        return nullptr;
-    std::memset(t, 0, kInputAlloc);
-    const GameString label = View(""), text = View("");
-    const gui::Rect zero{0.0f, 0.0f, 0.0f, 0.0f};
-    InputCtor(t, &zero, kLabelPos, &label, &text, 0, 0, kInputFont);
-    if (void* tv = InputTextView(t)) // its width, as TextInputDialogForm_c sets its own (height: the text's)
-        if (void* renderer = *reinterpret_cast<void**>(static_cast<uint8_t*>(tv) + kTextRenderer)) {
-            const gui::Point size{width, -1.0f};
-            RendererMinSize(renderer, &size);
-            RendererMaxSize(renderer, &size);
-        }
-    return t;
-}
 
 void* NewButton(const char* label, float w, float h)
 {
@@ -146,19 +79,6 @@ void* NewButton(const char* label, float w, float h)
     const gui::Rect frame{0.0f, 0.0f, w - 1.0f, h - 1.0f};
     ButtonCtor(b, &frame, "", text.buf, -1, 0, 0, 0, 0);
     return b;
-}
-
-std::string InputText(void* input)
-{
-    return input && InputGetText ? Read(InputGetText(input)) : std::string();
-}
-
-void SetInputText(void* input, const std::string& s)
-{
-    if (!input || !InputSetText)
-        return;
-    const GameString g = View(s.c_str());
-    InputSetText(input, &g);
 }
 
 // A view's place on the screen (GUI units, right / bottom exclusive).
@@ -451,10 +371,10 @@ bool MakePopup()
         return false;
     p.k = k;
     p.idLabel = dock::MakeSpacer("clarity_reward_id_label", kIdLabelW * k, kLineH * k);
-    p.id = NewInput(kIdInputW);
+    p.id = dock::MakeInput(kIdInputW);
     void* gap1 = dock::MakeSpacer("clarity_reward_gap", kGap, kLineH * k);
     p.qlLabel = dock::MakeSpacer("clarity_reward_ql_label", kQlLabelW * k, kLineH * k);
-    p.ql = NewInput(kQlInputW);
+    p.ql = dock::MakeInput(kQlInputW);
     void* gap2 = dock::MakeSpacer("clarity_reward_gap", kGap, kLineH * k);
     p.choose = NewButton("Choose reward", kChooseW, kChooseH);
     p.item = dock::MakeSpacer("clarity_reward_item", kLineW * k, kLineH * k);
@@ -471,8 +391,7 @@ bool MakePopup()
         return false;
     g_popup = std::move(p);
     g_popup.replySeen = g_replyVersion; // older answers aren't this window's
-    if (MakeFocus)
-        MakeFocus(g_popup.id, true);
+    dock::FocusInput(g_popup.id);
     if (Debug()) {
         void* w = PopupWindow();
         const gui::Rect f = w ? gui::WindowFrame(w) : gui::Rect{};
@@ -485,8 +404,8 @@ bool MakePopup()
 // What's typed, if it can be sent: the id and the QL (else 0).
 void Typed(int* id, int* ql)
 {
-    *id = Number(InputText(g_popup.id), 9);
-    *ql = Number(InputText(g_popup.ql), 3);
+    *id = Number(dock::InputText(g_popup.id), 9);
+    *ql = Number(dock::InputText(g_popup.ql), 3);
     if (*ql > 250)
         *ql = 0;
 }
@@ -572,7 +491,7 @@ void Choose()
 {
     int id, ql;
     Typed(&id, &ql);
-    std::string qlText = InputText(g_popup.ql);
+    std::string qlText = dock::InputText(g_popup.ql);
     qlText.erase(0, qlText.find_first_not_of(' '));
     qlText.erase(qlText.find_last_not_of(' ') + 1);
     if (id <= 0) {
@@ -686,8 +605,7 @@ void OpenPicker()
 {
     if (PopupAlive(nullptr)) { // already open: to the front
         dock::Front(g_popup.win);
-        if (MakeFocus)
-            MakeFocus(g_popup.id, true);
+        dock::FocusInput(g_popup.id);
         return;
     }
     if (!MakePopup())
@@ -718,16 +636,8 @@ bool Install()
     ok &= Resolve(CrtNew, "msvcr100.dll", "??2@YAPAXI@Z");
     ok &= Resolve(StringCtor, "Utils.dll", "??0String@@QAE@PBD@Z");
     ok &= Resolve(StringDtor, "Utils.dll", "??1String@@QAE@XZ");
-    ok &= dock::Init("mishroll");
-    ok &= Resolve(InputCtor, gui,
-                  "??0TextInputView_c@@QAE@ABVRect@@W4LabelPosition_e@0@ABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@2IIW4FontID_e@@@Z");
-    ok &= Resolve(InputGetText, gui, "?GetText@TextInputView_c@@QBEABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@XZ");
-    ok &= Resolve(InputSetText, gui, "?SetText@TextInputView_c@@QAEXABV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z");
-    ok &= Resolve(InputTextView, gui, "?GetTextView@TextInputView_c@@QAEPAVTextView_c@@XZ");
-    ok &= Resolve(RendererMinSize, gui, "?SetMinPreferredSize@TextRenderer_c@@QAEXABVPoint@@@Z");
-    ok &= Resolve(RendererMaxSize, gui, "?SetMaxPreferredSize@TextRenderer_c@@QAEXABVPoint@@@Z");
+    ok &= dock::InitInput("mishroll");
     ok &= Resolve(ButtonCtor, gui, "??0Button_c@@QAE@ABVRect@@PBDABVString@@HIIII@Z");
-    Resolve(MakeFocus, gui, "?MakeFocus@View@@UAEX_N@Z");
     if (!ok) {
         Log("[mishroll] disabled");
         return false;

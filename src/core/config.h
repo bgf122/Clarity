@@ -152,7 +152,7 @@ struct Hotkey {
 struct InterfaceConfig {
     Hotkey hideUi; // hides the game's interface and shows it again ([Interface] HideUiKey)
     // These turn a feature on / off or open / close its window, and what they set is saved with the character.
-    Hotkey minimap, raidFrames, meter, friends; // MinimapKey, RaidFramesKey, DamageMeterKey, FriendsKey
+    Hotkey minimap, raidFrames, meter, friends, items; // MinimapKey, RaidFramesKey, DamageMeterKey, FriendsKey, ItemSearchKey
 };
 
 // Scenery effects left out ([Effects]); ids are Setupf/gfxtweak.bin's.

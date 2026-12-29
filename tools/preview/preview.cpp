@@ -1329,13 +1329,22 @@ void MeterScene(const std::wstring& path)
         right = right && fights[i]->id == static_cast<unsigned>(f + 1) && fights[i]->ms == static_cast<uint32_t>(3 + f * f * 9) * 1000 && fights[i]->clock == 21 * 60 + 5 + f * 9;
         sum += fights[i]->total, time += fights[i]->ms;
     }
-    right = right && sum == many.session.total && time == many.session.ms;
+    // The session's time shown: from its first hit, between the fights too, and on after the last; not while logged out.
+    // Its DPM is over the fights' time only.
+    const uint32_t lastHit = at0 - dm::kIdleMs - 1 - 1000;
+    right = right && sum == many.session.total && many.session.ms == time && many.session.Time() == lastHit - 5000;
     dm::Data full = many;
+    full.Tick(lastHit + 4000, true);
+    full.Tick(lastHit + 7000, false);
+    full.Tick(lastHit + 8000, true);
+    right = right && full.session.Time() == many.session.Time() + 5000 && full.fight.Time() == many.fight.Time() &&
+            full.session.Dpm(sum) == many.session.Dpm(sum);
     for (int i = 0; i < 150; ++i)
         full.Add(dm::Hit{1, dm::Who::You, L"Nanos", 10}, at0 += dm::kIdleMs + 1, [] { return std::wstring(L"x"); }, [] { return std::wstring(L"y"); });
     right = right && full.Fights().size() == dm::kPastMax + 1 && !full.Fight(1) && full.Fights()[0]->id == 157;
     full.Reset();
-    right = right && full.Fights().empty();
+    full.Tick(at0 + 60000, true); // (nothing to time before the next hit)
+    right = right && full.Fights().empty() && full.session.Time() == 0;
     wprintf(L"meter history: %ls\n", right ? L"right" : L"WRONG");
     struct Shot {
         dm::Data data;

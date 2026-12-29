@@ -317,7 +317,7 @@ void Paint(gfx::Canvas& c, const Data& d, const View& v, int hover)
     const std::wstring left = fights ? std::to_wstring(count) + (count == 1 ? L" fight" : L" fights") : (v.detail ? L"" : L"Total ") + Short(static_cast<double>(all));
     Text(c, kFontText, left, kPad + 6, w, fy + 2, kFootH - 3, 0, kText);
     Text(c, kFontText, Short(seg.Dpm(all)) + L" DPM", 0, w, fy + 2, kFootH - 3, 2, kText);
-    Text(c, kFontText, Duration(seg.ms), 0, w - kPad - 6, fy + 2, kFootH - 3, 1, kDim);
+    Text(c, kFontText, Duration(seg.Time()), 0, w - kPad - 6, fy + 2, kFootH - 3, 1, kDim);
 
     // The channels to post in, over the lines.
     if (v.post) {

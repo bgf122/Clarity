@@ -677,6 +677,8 @@ bool ListMouse(UINT msg, WPARAM wp, POINT pt)
     return false; // (the window still gets the press: to the front)
 }
 
+bool g_focusNext = false; // the keyboard to the search field on the next tick
+
 bool OnCommand(const char* line)
 {
     std::string cmd(line);
@@ -685,6 +687,7 @@ bool OnCommand(const char* line)
     if (cmd.substr(0, cmd.find(' ')) != "/items")
         return false;
     Toggle();
+    g_focusNext = Alive(); // (again: the chat line is still handling its Enter, and may move the keyboard after this)
     return true;
 }
 
@@ -705,6 +708,8 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
             if (g_slider.view.dragging)
                 ShowAsked();
             if (Alive()) {
+                if (std::exchange(g_focusNext, false))
+                    dock::FocusInput(g_win.input);
                 Search();
                 Paint();
             }

@@ -52,12 +52,14 @@ struct Target {
 struct Segment {
     std::map<uint64_t, Dealer> dealers;
     long long total = 0;
-    uint32_t ms = 0; // from each fight's first hit to its last
+    uint32_t ms = 0;      // in combat: from each fight's first hit to its last (what the DPM is over)
+    uint32_t elapsed = 0; // the session's only: all the time since its first hit (Data::Tick)
     // A fight's only:
     unsigned id = 0; // 1, 2, ... in the order they were fought
     int clock = 0;   // when it began, in minutes of the day
     std::map<uint64_t, Target> targets;
 
+    uint32_t Time() const { return elapsed > ms ? elapsed : ms; } // the time shown
     double Dpm(long long damage) const; // damage a minute (the user's choice, not a second), over at least a second
     std::vector<const Dealer*> Ranked() const; // most damage first
     std::wstring Against() const; // the one that took the most damage
@@ -85,11 +87,14 @@ struct Data {
             t->second.name = targetName();
         t->second.total += hit.amount;
     }
+    // The session's time shown goes on, in a fight or not, but its DPM doesn't fall between fights (the user's choices);
+    // not while logged out (`playing` false).
+    void Tick(uint32_t now, bool playing);
     void Reset();
 
 private:
     void Count(const Hit& hit, uint32_t now);
-    uint32_t last_ = 0;
+    uint32_t last_ = 0, tickedAt_ = 0;
     unsigned lastId_ = 0;
     bool any_ = false;
 };
@@ -100,7 +105,7 @@ std::wstring SourceOf(int event, const wchar_t* special);
 bool IsRegularHit(int event); // (only these say whether they were critical)
 
 // The numbers for the chat: a short line with the DPM, the damage and the time (DPM first everywhere, then amount, then
-// share: the user's order), no names in it, its start a text:// link to the
+// share: the user's order), no names in it but `who`'s ("Doc's session damage"), its start a text:// link to the
 // whole table - everyone, or with `who` what that one did it with -, which the game opens in its info window: a
 // title, the totals and a row each in columns: the profession's icon, the name, DPM, damage, share (and hits, crits), the
 // first row gold. What doesn't fit in kPostMax goes on in further lines ("Session damage 2/3"), a page of the table each.

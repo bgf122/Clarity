@@ -351,12 +351,15 @@ using GetTextFn = const GameString*(__thiscall*)(const void* self);
 using GetViewFn = void*(__thiscall*)(void* self);
 using RendererSizeFn = void(__thiscall*)(void* renderer, const gui::Point* size);
 using FocusFn = void(__thiscall*)(void* self, bool focus);
+using KeyboardFocusFn = void*(__thiscall*)(void* self, bool focus);
 
 InputCtorFn InputCtor;
 GetTextFn InputGetText;
 GetViewFn InputTextView;
 RendererSizeFn RendererMinSize, RendererMaxSize;
-FocusFn MakeFocus;
+FocusFn MakeFocus, ActivateWindow;
+KeyboardFocusFn MakeKeyboardFocus;
+GetViewFn ViewWindow;
 bool g_inputOk = false;
 
 constexpr size_t kInputAlloc = 0x200;  // TextInputView_c (0x150)
@@ -380,6 +383,9 @@ bool InitInput(const char* who)
     ok &= Resolve(RendererMinSize, gui, "?SetMinPreferredSize@TextRenderer_c@@QAEXABVPoint@@@Z");
     ok &= Resolve(RendererMaxSize, gui, "?SetMaxPreferredSize@TextRenderer_c@@QAEXABVPoint@@@Z");
     Resolve(MakeFocus, gui, "?MakeFocus@View@@UAEX_N@Z");
+    Resolve(ActivateWindow, gui, "?MakeFocus@Window@@QAEX_N@Z");
+    Resolve(MakeKeyboardFocus, gui, "?MakeKeyboardFocus@TextView_c@@UAEPAVView@@_N@Z");
+    Resolve(ViewWindow, gui, "?GetWindow@View@@QBEPAVWindow@@XZ");
     g_inputOk = ok;
     return ok;
 }
@@ -410,8 +416,15 @@ std::string InputText(void* input)
 
 void FocusInput(void* input)
 {
-    if (input && MakeFocus)
-        MakeFocus(input, true);
+    // As LoginWindow_c::Focus (GUI 0x10014AD1): MakeFocus only names the window's focus view, the keys go where
+    // MakeKeyboardFocus says, and both are the inner TextView_c's (the TextInputView_c itself takes no text).
+    void* text = input && g_inputOk ? InputTextView(input) : nullptr;
+    void* window = text && ViewWindow ? ViewWindow(text) : nullptr;
+    if (!window || !MakeFocus || !ActivateWindow || !MakeKeyboardFocus)
+        return;
+    ActivateWindow(window, true);
+    MakeFocus(text, true);
+    MakeKeyboardFocus(text, true);
 }
 
 // --- entries in the window's "i" menu -------------------------------------------------------------------

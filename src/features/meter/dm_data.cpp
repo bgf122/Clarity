@@ -65,7 +65,10 @@ void Data::Count(const Hit& hit, uint32_t now)
         fight.ms += gap;
         session.ms += gap;
     }
+    if (any_)
+        Tick(now, true);
     any_ = true;
+    tickedAt_ = now;
     last_ = now;
     const std::wstring name = session.dealers[hit.key].name;
     for (Segment* seg : {&fight, &session}) {
@@ -83,6 +86,13 @@ void Data::Count(const Hit& hit, uint32_t now)
         s.crits += hit.critical;
     }
     ++version;
+}
+
+void Data::Tick(uint32_t now, bool playing)
+{
+    if (any_ && playing)
+        session.elapsed += now - tickedAt_;
+    tickedAt_ = now;
 }
 
 void Data::Reset()
@@ -225,7 +235,7 @@ std::vector<std::wstring> PostLines(const Segment& seg, bool session, const Deal
     auto font = [](const wchar_t* rgb) { return std::wstring(L"<font color=") + rgb + L">"; };
     auto number = [](long long n) { return Short(static_cast<double>(n)); };
     auto percent = [all](long long part) { return std::to_wstring(std::llround(part * 100.0 / all)) + L"%"; };
-    const std::wstring dpm = Short(seg.Dpm(all)), time = Spell(seg.ms);
+    const std::wstring dpm = Short(seg.Dpm(all)), time = Spell(seg.Time());
     const std::wstring title = session ? L"Session damage" : L"Fight damage";
 
     struct Row {
@@ -250,7 +260,7 @@ std::vector<std::wstring> PostLines(const Segment& seg, bool session, const Deal
             rows.push_back({ProfessionIcon(d->profession), Plain(d->name), cells(d->total), d->total});
     }
 
-    const std::wstring link = who ? std::wstring(session ? L"One player's session damage" : L"One player's fight damage") : title;
+    const std::wstring link = who ? Plain(who->name) + (session ? L"'s session damage" : L"'s fight damage") : title;
 
     // The table: the names from the left, the numbers to the right of their columns. The columns are the same on every page.
     // Every line is as wide as the others, so centred they stay in their columns.

@@ -133,7 +133,9 @@ void Paint()
     g_view.channels = 0;
     for (int i = 0; g_view.post && i < dp::kChannels; ++i)
         g_view.channels |= chat::CanSay(kChannels[i]) ? 1u << i : 0u;
-    const std::string state = std::to_string(w) + "x" + std::to_string(h) + "," + std::to_string(g_data.version) + "," + std::to_string(m.hover) + "," +
+    const Segment* shown = dp::Shown(g_data, g_view);
+    const uint32_t seconds = (shown ? *shown : g_data.session).Time() / 1000; // (the session's go on without new numbers)
+    const std::string state = std::to_string(w) + "x" + std::to_string(h) + "," + std::to_string(g_data.version) + "," + std::to_string(seconds) + "," + std::to_string(m.hover) + "," +
                               std::to_string(static_cast<int>(g_view.tab)) + std::to_string(g_view.detail) + "," + std::to_string(g_view.fight) + "," + std::to_string(g_view.key) + "," +
                               std::to_string(g_view.first) + "," + std::to_string(g_view.post) + std::to_string(g_view.channels);
     if (state == m.surf.drawn || !gui::AttachPainted(m.surf, m.content, w, h, m.k))
@@ -326,6 +328,7 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result)
             return false;
         if (!g_post.empty() && gui::InGame() && GetTickCount() - g_postAt >= kPageEveryMs)
             SayNext();
+        g_data.Tick(GetTickCount(), gui::InGame());
         dock::Tick(g_kept);
         // New numbers twice a second at most; a new size at once.
         if (Alive() && gui::InGame() && (g_win.version == g_data.version || GetTickCount() - g_win.paintedAt >= kPaintEveryMs))

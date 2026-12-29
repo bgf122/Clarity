@@ -2,6 +2,15 @@
 
 Each release's section here becomes its notes on GitHub and in AoForge.
 
+## 0.1.43
+
+### Item Search
+- **Start typing right away.** The search field has the keyboard as soon as the window opens, with **Alt+S** or `/items`.
+
+### Damage Meter
+- **The session's timer runs all the time,** not just in combat. It starts at the first hit and stops only while you're logged out. DPM still counts only the time spent fighting, so it doesn't drop between fights.
+- **A player's damage is posted with their name,** such as "Doc's session damage" instead of "One player's session damage".
+
 ## 0.1.42
 
 ### Item Search (new)
